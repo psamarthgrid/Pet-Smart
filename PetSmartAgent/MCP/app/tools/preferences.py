@@ -1,0 +1,37 @@
+from app.client import api
+from app.server import mcp
+from app.tool_helper import logged_tool
+
+
+@mcp.tool(description="Get a pet's boarding preferences (preferred suite, notification style, anxiety/behavior notes).")
+@logged_tool("get_pet_boarding_preferences", "Get boarding preferences")
+async def get_pet_boarding_preferences(pet_id: str) -> dict:
+    return await api.get(f"/pets/{pet_id}/boarding-preferences")
+
+
+@mcp.tool(description="Update a pet's boarding preferences. Only provided fields are changed.")
+@logged_tool("update_boarding_preferences", "Update boarding preferences")
+async def update_boarding_preferences(
+    pet_id: str, preferred_suite: str | None = None, notify_style: str | None = None, notes: str | None = None
+) -> dict:
+    return await api.patch(
+        f"/pets/{pet_id}/boarding-preferences",
+        {"preferred_suite": preferred_suite, "notify_style": notify_style, "notes": notes},
+    )
+
+
+@mcp.tool(description="Get a pet's grooming preferences (preferred groomer, style notes, frequency).")
+@logged_tool("get_pet_grooming_preferences", "Get grooming preferences")
+async def get_pet_grooming_preferences(pet_id: str) -> dict:
+    return await api.get(f"/pets/{pet_id}/grooming-preferences")
+
+
+@mcp.tool(description="Update a pet's grooming preferences. Only provided fields are changed.")
+@logged_tool("update_grooming_preferences", "Update grooming preferences")
+async def update_grooming_preferences(
+    pet_id: str, preferred_groomer: str | None = None, style_notes: str | None = None, frequency: str | None = None
+) -> dict:
+    return await api.patch(
+        f"/pets/{pet_id}/grooming-preferences",
+        {"preferred_groomer": preferred_groomer, "style_notes": style_notes, "frequency": frequency},
+    )

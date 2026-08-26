@@ -30,6 +30,21 @@ python3.12 -m venv .venv
 cp .env.example .env   # API_BASE_URL, defaults to http://localhost:4000
 ```
 
+## Auth — every tool call now needs a real login
+
+Every route in `../APIs` requires a bearer token (see `../GATEWAY.md`), and
+this server forwards one on every call it makes — `app/client.py` reads
+`AGENT_ACCESS_TOKEN` from its own environment and attaches it as
+`Authorization: Bearer <token>` (see `_auth_headers` in that file). Without
+it set, every tool call fails with a `401` from the API.
+
+This server does **not** log in itself — logging in isn't a tool call, it's
+what establishes the session *before* any tool call happens. Whatever
+spawns this process is responsible for calling `POST /auth/login` first and
+passing the resulting token through as `AGENT_ACCESS_TOKEN` in this
+process's env. `../src/mcp_client/client.py` does exactly this — see
+`../src/auth_client.py` and `../GATEWAY.md` for the full flow.
+
 ## Registering with Claude Code
 
 Either add a `.mcp.json` in the project you want it available in:
@@ -76,6 +91,16 @@ that's what has `mcp`/`httpx` installed.)
 description live next to its `@mcp.tool(...)` registration in
 `app/tools/*.py` — that's the source of truth, not this table.
 
+## Risk class
+
+Every tool's registration now also carries `meta={"risk_class": "..."}` —
+`read_only`, `write_low_risk`, `write_operational`, or `write_financial`,
+per `Pet Family Docs/outer-loop/gateway/02 - Risk Class`. This is visible
+via `list_tools()` for introspection, but **it is not what actually
+enforces anything** — the real source of truth the gateway checks against
+is `gateway.tool_risk_classes` in Postgres, seeded independently in
+`../MemorySetup/sql/906_seed_gateway.sql`. See `../GATEWAY.md`.
+
 ## Event logging
 
 Every tool call — success or failure — is logged via `POST /event-log`
@@ -101,17 +126,19 @@ The `mcp` package ships a `ClientSession` + `stdio_client` you can script
 directly:
 
 ```python
-import asyncio
+import asyncio, os
+import httpx
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 async def main():
-    params = StdioServerParameters(command=".venv/bin/python", args=["main.py"])
+    login = httpx.post("http://localhost:4000/auth/login", json={"email": "demo@example.com", "password": "DemoPass123!"}).json()
+    params = StdioServerParameters(command=".venv/bin/python", args=["main.py"], env={**os.environ, "AGENT_ACCESS_TOKEN": login["access_token"]})
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()
             print(await session.list_tools())
-            print(await session.call_tool("resolve_household", {"treats_loyalty_id": "demo-hh-9182"}))
+            print(await session.call_tool("get_household_pets", {"household_id": login["household_id"]}))
 
 asyncio.run(main())
 ```

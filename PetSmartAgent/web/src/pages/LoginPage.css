@@ -1,0 +1,135 @@
+.login-container {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  background: linear-gradient(135deg, #713600 0%, #38240D 100%);
+}
+
+.login-card {
+  background: var(--color-surface);
+  border-radius: 12px;
+  padding: 3rem 2rem;
+  box-shadow: 0 10px 40px rgba(56, 36, 13, 0.35);
+  width: 100%;
+  max-width: 400px;
+}
+
+.login-logo {
+  text-align: center;
+  color: var(--color-accent);
+  font-size: 2.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.login-tagline {
+  text-align: center;
+  color: var(--color-text-muted);
+  margin-bottom: 2rem;
+  font-size: 0.9rem;
+}
+
+.login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.login-form h2 {
+  font-size: 1.5rem;
+  color: var(--color-darkest);
+  margin-bottom: 0.5rem;
+}
+
+.form-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.form-group label {
+  font-weight: 600;
+  color: var(--color-darkest);
+  font-size: 0.9rem;
+}
+
+.form-group input {
+  padding: 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  font-size: 1rem;
+  background: var(--color-cream);
+  color: var(--color-darkest);
+  transition: all 0.2s;
+}
+
+.form-group input:focus {
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px rgba(192, 88, 0, 0.15);
+}
+
+.error-message {
+  background: #fde3d3;
+  border: 1px solid var(--color-accent);
+  color: var(--color-brown);
+  padding: 0.75rem;
+  border-radius: 6px;
+  font-size: 0.9rem;
+}
+
+.submit-btn {
+  padding: 0.75rem;
+  background: linear-gradient(135deg, var(--color-accent) 0%, var(--color-brown) 100%);
+  color: var(--color-cream);
+  border: none;
+  border-radius: 6px;
+  font-size: 1rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.submit-btn:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: 0 5px 20px rgba(192, 88, 0, 0.4);
+}
+
+.submit-btn:disabled {
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+
+.toggle-auth {
+  text-align: center;
+  font-size: 0.9rem;
+  color: var(--color-text-muted);
+}
+
+.toggle-btn {
+  background: none;
+  border: none;
+  color: var(--color-accent);
+  font-weight: 600;
+  cursor: pointer;
+  margin-left: 0.3rem;
+  text-decoration: underline;
+}
+
+.toggle-btn:hover {
+  color: var(--color-brown);
+}
+
+.demo-note {
+  margin-top: 1.5rem;
+  padding: 1rem;
+  background: var(--color-cream);
+  border-left: 4px solid var(--color-accent);
+  border-radius: 4px;
+  font-size: 0.85rem;
+  color: var(--color-brown);
+}
+
+.demo-note p {
+  margin: 0;
+}

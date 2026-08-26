@@ -1,0 +1,417 @@
+/* Every rule below is scoped under .audit-page.
+ *
+ * Not decoration: web/ has no CSS modules, so every pages/*.css is a
+ * GLOBAL stylesheet and they are all loaded together. Unscoped, this file
+ * collided with ChatPage.css and HistoryPage.css on twelve class names
+ * (.status-badge, .run-status, .status-completed, .loading, .empty-state,
+ * .error-banner, .refresh-btn, .done, .failed, ...) — which rendered the
+ * status badges here as solid blocks of color with invisible text, and
+ * leaked this file's rules back into those pages too. Scoping is what
+ * makes a per-page global stylesheet safe.
+ */
+.audit-page {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  background: var(--color-surface);
+}
+
+/* --- run list ---------------------------------------------------------- */
+
+.audit-page .audit-sidebar {
+  width: 260px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--color-border);
+  overflow-y: auto;
+  background: var(--color-cream);
+}
+
+.audit-page .audit-sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1rem 1rem 0.5rem;
+  position: sticky;
+  top: 0;
+  background: var(--color-cream);
+}
+
+.audit-page .audit-sidebar-head h3 {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--color-darkest);
+}
+
+.audit-page .refresh-btn {
+  background: none;
+  border: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+  border-radius: 4px;
+  cursor: pointer;
+  padding: 0.15rem 0.5rem;
+  font-size: 0.9rem;
+}
+
+.audit-page .sidebar-empty {
+  padding: 1rem;
+  font-size: 0.85rem;
+  color: var(--color-text-muted);
+  opacity: 0.7;
+}
+
+.audit-page .run-item {
+  padding: 0.7rem 1rem;
+  border-bottom: 1px solid var(--color-border);
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.audit-page .run-item:hover {
+  background: var(--color-surface);
+}
+
+.audit-page .run-item.selected {
+  background: var(--color-surface);
+  border-left: 3px solid var(--color-accent);
+}
+
+.audit-page .run-item-goal {
+  font-size: 0.85rem;
+  color: var(--color-darkest);
+  line-height: 1.35;
+  /* Goals are free text and can be long; keep every row the same height so
+     the list stays scannable. */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.audit-page .run-item-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.35rem;
+  font-size: 0.7rem;
+  color: var(--color-text-muted);
+}
+
+/* Fully specified on purpose. HistoryPage.css styles `.run-status` as a
+   filled pill (background: #2f7a3d, color: white) and that file is global, so
+   inheriting it here put green text on a green background — the status was
+   invisible. Scoping stops this file leaking OUT; only stating every property
+   stops other files leaking IN. */
+.audit-page .run-status {
+  display: inline;
+  background: none;
+  padding: 0;
+  border-radius: 0;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  font-size: 0.65rem;
+}
+
+.audit-page .run-status.status-completed { color: #2f7a3d; }
+.audit-page .run-status.status-failed { color: #b3261e; }
+.audit-page .run-status.status-running { color: var(--color-accent); }
+.audit-page .run-status.status-awaiting_approval { color: var(--color-accent); }
+
+/* --- main pane -------------------------------------------------------- */
+
+.audit-page .audit-main {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 1.5rem 2rem;
+}
+
+.audit-page .audit-header h2 {
+  margin: 0 0 0.25rem 0;
+  color: var(--color-darkest);
+}
+
+.audit-page .audit-subtitle {
+  margin: 0 0 1.25rem 0;
+  color: var(--color-text-muted);
+  font-size: 0.9rem;
+  opacity: 0.85;
+  max-width: 60ch;
+}
+
+.audit-page .loading, .audit-page .empty-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3rem 1rem;
+  color: var(--color-text-muted);
+  opacity: 0.7;
+  font-size: 0.95rem;
+  text-align: center;
+}
+
+.audit-page .error-banner {
+  background: #fbeceb;
+  border: 1px solid #b3261e;
+  color: #8a1e18;
+  padding: 1rem;
+  border-radius: 6px;
+  font-size: 0.9rem;
+  margin-bottom: 1rem;
+}
+
+.audit-page .trace-goal {
+  font-size: 1rem;
+  color: var(--color-darkest);
+  font-weight: 600;
+  margin-bottom: 0.85rem;
+}
+
+/* --- timing dashboard -------------------------------------------------- */
+
+.audit-page .timing-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-bottom: 1.5rem;
+}
+
+.audit-page .timing-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.55rem 0.9rem;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-cream);
+  min-width: 92px;
+}
+
+.audit-page .timing-cell.bad {
+  border-color: #b3261e;
+  background: #fbeceb;
+}
+
+.audit-page .timing-label {
+  font-size: 0.65rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+}
+
+.audit-page .timing-value {
+  font-size: 1.05rem;
+  color: var(--color-darkest);
+  font-variant-numeric: tabular-nums;
+}
+
+.audit-page .timing-pct {
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+}
+
+/* --- timeline --------------------------------------------------------- */
+
+.audit-page .timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.audit-page .entry {
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 0.75rem 1rem;
+  background: var(--color-surface);
+}
+
+/* The left border is the at-a-glance signal for which kind of step this is,
+   so the interleaving reads as a rhythm rather than a uniform wall. */
+.audit-page .llm-entry { border-left: 3px solid var(--color-accent); }
+.audit-page .task-entry { border-left: 3px solid #2f7a3d; }
+.audit-page .approval-entry { border-left: 3px solid #b3261e; background: #fdf7ee; }
+.audit-page .entry.has-error { border-color: #b3261e; }
+
+.audit-page .entry-head {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.audit-page .entry-title {
+  font-size: 0.9rem;
+  color: var(--color-darkest);
+  font-weight: 600;
+}
+
+.audit-page .entry-meta {
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+}
+
+.audit-page .entry-time {
+  margin-left: auto;
+  font-size: 0.7rem;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.audit-page .stage-badge, .audit-page .status-badge {
+  font-size: 0.65rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0.15rem 0.45rem;
+  border-radius: 4px;
+  border: 1px solid var(--color-border);
+  background: var(--color-cream);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.audit-page .stage-badge.stage-plan,
+.audit-page .stage-badge.stage-plan_retry {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.audit-page .status-badge.done { border-color: #2f7a3d; color: #2f7a3d; }
+.audit-page .status-badge.failed { border-color: #b3261e; color: #b3261e; }
+.audit-page .status-badge.approved { border-color: #2f7a3d; color: #2f7a3d; }
+.audit-page .status-badge.rejected { border-color: #b3261e; color: #b3261e; }
+
+.audit-page .duration-badge {
+  font-size: 0.75rem;
+  color: var(--color-darkest);
+  background: var(--color-cream);
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  padding: 0.1rem 0.4rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.audit-page .entry-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.5rem;
+}
+
+.audit-page .tag {
+  font-size: 0.7rem;
+  color: var(--color-text-muted);
+  background: var(--color-cream);
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  padding: 0.1rem 0.45rem;
+}
+
+.audit-page .tag-bad {
+  color: #8a1e18;
+  background: #fbeceb;
+  border-color: #b3261e;
+}
+
+.audit-page .tag-skill {
+  color: var(--color-brown);
+  border-style: dashed;
+}
+
+.audit-page .entry-desc {
+  margin: 0.5rem 0 0 0;
+  font-size: 0.9rem;
+  color: var(--color-darkest);
+  line-height: 1.4;
+}
+
+.audit-page .entry-error {
+  margin-top: 0.5rem;
+  font-size: 0.8rem;
+  color: #8a1e18;
+  background: #fbeceb;
+  border: 1px solid #b3261e;
+  border-radius: 4px;
+  padding: 0.45rem 0.6rem;
+  word-break: break-word;
+}
+
+.audit-page .entry-pruned {
+  margin-top: 0.5rem;
+  font-size: 0.8rem;
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.audit-page .entry-details {
+  margin-top: 0.5rem;
+  font-size: 0.8rem;
+}
+
+.audit-page .entry-details summary {
+  cursor: pointer;
+  color: var(--color-accent);
+  font-size: 0.8rem;
+}
+
+.audit-page .entry-details pre {
+  margin: 0.4rem 0 0 0;
+  padding: 0.6rem;
+  background: var(--color-cream);
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  /* Prompts are long and contain long JSON lines. Wrap rather than forcing a
+     horizontal scroll on the whole page, but cap the height so one 5k-token
+     prompt can't push the rest of the timeline off screen. */
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+.audit-page .prompt-message {
+  margin-top: 0.5rem;
+}
+
+.audit-page .prompt-role {
+  font-size: 0.65rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+}
+
+.audit-page .final-response {
+  margin-top: 1.5rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-cream);
+}
+
+.audit-page .final-response h4 {
+  margin: 0 0 0.5rem 0;
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+}
+
+.audit-page .final-response p {
+  margin: 0;
+  color: var(--color-darkest);
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+@media (max-width: 860px) {
+  .audit-page { flex-direction: column; }
+  .audit-page .audit-sidebar {
+    width: auto;
+    max-height: 200px;
+    border-right: none;
+    border-bottom: 1px solid var(--color-border);
+  }
+  .audit-page .audit-main { padding: 1rem; }
+}

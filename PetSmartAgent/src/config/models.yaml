@@ -1,0 +1,101 @@
+# Model tier mapping for the inner loop's "mini call center" (see
+# Pet Family Docs/inner-loop/01 - The Five Stages.md, "Not all one model").
+#
+# The docs describe Gemini Flash (front desk / routing) → Gemini Pro (regular
+# planning) → Claude Sonnet/Opus (hard reasoning) as a GCP-specific stack.
+# We're not on GCP, so this file re-creates the *shape* of that idea —
+# cheap/fast tier vs. capable tier vs. hard-reasoning tier — without being
+# tied to any one provider.
+#
+# To swap a tier to a different provider: change its `provider`/`model`
+# below. The adapter for that provider must exist in src/models/ — ollama,
+# openai, and anthropic adapters all already implement the same
+# ModelClient.complete() interface, so swapping is a config edit, not a
+# rewrite.
+#
+# ---------------------------------------------------------------------------
+# HISTORY, because the reasons matter more than the sequence:
+#
+# gpt-5.4-mini → local qwen3 via Ollama (the OpenAI account reported
+# insufficient_quota on every call) → local muse-glimmer for planning
+# (qwen3 returned empty task lists and planned against the wrong pet, per
+# src/INNER_LOOP.md's "the real finding") → now back to OpenAI, because the
+# local path is a latency dead end.
+#
+# The measured numbers behind that last move, from ollama's own logs:
+# muse-glimmer (27.9B Q4_K_M) ran at ~24 tok/s generation and ~175 tok/s
+# prompt ingest, 93% on the Metal GPU. Prompt ingest, not generation, was the
+# cost: a real planning prompt measured 4816 tokens ≈ 27s of ingest per call,
+# before a single output token, and the loop makes up to 3 large calls per
+# iteration across up to 8 iterations. Full GPU residency plus a smaller
+# prompt was worth maybe 3-4x — still minutes. gpt-5.6-luna answers the same
+# calls in 1.3-3.3s.
+#
+# The insufficient_quota note above is now stale: verified live with a real
+# completion against gpt-5.6-luna (see Verification 1 in the plan).
+#
+# Reverting to local is still just editing provider/model here — the Ollama
+# adapter is untouched and muse-glimmer's source GGUF remains at
+# /Users/psamarth/muse-glimmer/ with its Modelfile.
+# ---------------------------------------------------------------------------
+#
+# NOTE ON PARAMETERS, verified live rather than assumed — gpt-5.6-luna
+# rejects both `temperature` (400: "Only the default (1) value is supported")
+# and `max_tokens` (400: "Use 'max_completion_tokens' instead"). So no tier
+# below sets a temperature: an absent `temperature:` key means the parameter
+# is omitted from the request entirely, which is NOT the same as sending a
+# default (see TierConfig.temperature in config/settings.py). Do not add one
+# back to an openai tier without re-probing the model first.
+
+providers:
+  ollama:
+    base_url_env: OLLAMA_BASE_URL       # falls back to http://localhost:11434
+  openai:
+    api_key_env: OPENAI_API_KEY
+  anthropic:
+    api_key_env: ANTHROPIC_API_KEY
+
+tiers:
+  # "Gemini Flash" equivalent — front desk: fast, cheap classification.
+  # think: low, because routing is a binary-ish call (simple vs complex, and
+  # which context categories the request needs) and paying for deep reasoning
+  # on it is waste. Moving just this tier to gpt-5.4-mini or -nano is a
+  # one-line cost cut if the bill ever matters.
+  fast_routing:
+    provider: openai
+    model: gpt-5.6-luna
+    think: low
+
+  # "Gemini Pro" equivalent — the regular planner, breaks a sentence into tasks.
+  planning:
+    provider: openai
+    model: gpt-5.6-luna
+    think: low
+
+  # "Claude Sonnet/Opus" equivalent — only called for genuinely hard,
+  # multi-step reasoning that fast_routing flagged as complex. Same model as
+  # `planning`, but graded up: reasoning_effort is the knob that separates
+  # these two tiers now, rather than a different model.
+  deep_reasoning:
+    provider: openai
+    model: gpt-5.6-luna
+    think: high
+
+# Which tier each inner-loop task uses. This is the "assign tiers to each
+# task" mapping — add a new task name here as new stages get built (e.g. once
+# the outer loop needs its own classification step).
+tasks:
+  route_request: fast_routing          # Goal stage: classify the request (simple vs complex)
+  plan_tasks: planning                 # Plan stage: goal + context -> task list
+  plan_tasks_hard: deep_reasoning      # Plan stage, when route_request flags the request as complex
+  answer_question: planning            # Answer stage: a pure question, answered from gathered context only
+  observe_result: planning             # Observe stage: did this work, is anything left to do
+  summarize_run: fast_routing          # Final response to the person, grounded in task results
+
+# The fallback sandbox (src/sandbox) is a separate concern from the tiers
+# above — it uses OpenAI's own Agents SDK (SandboxAgent) for its internal
+# reasoning, not a tier from this file. See src/sandbox/executor.py and
+# src/INNER_LOOP.md for why, and SANDBOX_OPENAI_API_KEY in .env.example.
+sandbox:
+  enabled_env: SANDBOX_OPENAI_API_KEY   # sandbox reports itself unavailable if this isn't set
+  provider: docker

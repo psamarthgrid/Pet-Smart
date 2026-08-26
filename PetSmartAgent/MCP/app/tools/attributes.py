@@ -7,7 +7,8 @@ from app.tool_helper import logged_tool
     description=(
         "Get generic, low-stakes attributes for a pet — likes, dislikes, personality notes, nicknames. "
         "Optionally filter by category."
-    )
+    ),
+    meta={"risk_class": "read_only"},
 )
 @logged_tool("get_pet_attributes", "Get pet attributes")
 async def get_pet_attributes(pet_id: str, category: str | None = None) -> list:
@@ -18,7 +19,8 @@ async def get_pet_attributes(pet_id: str, category: str | None = None) -> list:
     description=(
         "Record a generic attribute for a pet (category is a free-text label like 'like', 'dislike', 'note', "
         "'nickname', or any new category — nothing needs to be pre-registered)."
-    )
+    ),
+    meta={"risk_class": "write_low_risk"},
 )
 @logged_tool("set_pet_attribute", "Set pet attribute")
 async def set_pet_attribute(pet_id: str, category: str, value: str, key: str | None = None) -> dict:

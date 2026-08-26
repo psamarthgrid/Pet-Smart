@@ -1,0 +1,22 @@
+# Applies to every image built from this directory (currently just
+# Dockerfile.agent). Secrets are passed at `docker run` time via -e/--env-file
+# from agent_runs.py's spawn call — never baked into an image layer. This
+# file existing is what makes that true; without it, COPY src/ ./src/ would
+# silently include src/.env (which has held a real OPENAI_API_KEY) and
+# src/.venv into the image.
+# Bare patterns (no **/ prefix) only match at the context root in
+# .dockerignore, unlike .gitignore — src/.env and MCP/.env need the
+# recursive form explicitly, or they silently ship in the image.
+.env
+**/.env
+.env.*
+**/.env.*
+!.env.example
+!**/.env.example
+.venv/
+**/.venv/
+__pycache__/
+**/__pycache__/
+.git/
+.DS_Store
+node_modules/

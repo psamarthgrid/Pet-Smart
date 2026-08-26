@@ -5,6 +5,12 @@ domain, each filtering by `household_id`/`pet_id` as required — this is the
 "pull data from the DB for the respective household/pet" layer that the MCP
 server (`../MCP`) calls into.
 
+**Every route below now requires a bearer token** (`Authorization: Bearer
+<token>` from `POST /auth/login`) and enforces that any `household_id`/
+`pet_id` involved actually belongs to that token — see `../GATEWAY.md` for
+the full design. There is no unauthenticated route left except `/health`,
+`/auth/signup`, and `/auth/login` themselves.
+
 ## Prerequisites
 
 - `../MemorySetup` running (`cd ../MemorySetup && make up`) — this API reads
@@ -45,8 +51,11 @@ Query params and JSON body fields are all `snake_case`.
 | Food orders | `GET /food-orders/products` (search with `?q=`), `GET /food-orders/orders`, `GET /food-orders/orders/{id}` |
 | Salon (grooming) | `GET /salon/services`, `GET /salon/services/search`, `GET /salon/availability`, `POST /salon/appointments`, `PATCH /salon/appointments/{id}/reschedule`, `POST /salon/appointments/{id}/cancel` |
 | PetsHotel (boarding) | `GET /petshotel/packages`, `GET /petshotel/packages/search`, `GET /petshotel/availability`, `POST /petshotel/reservations`, `POST /petshotel/reservations/{id}/cancel` |
-| Loyalty | `GET /loyalty/{householdId}/balance`, `POST /loyalty/{householdId}/redeem` |
-| Event log | `POST /event-log`, `GET /event-log` |
+| Agent run state | `POST/GET /agent/runs`, `GET/PATCH /agent/runs/{id}`, `POST /agent/runs/{id}/tasks`, `PATCH /agent/tasks/{id}`, `POST /agent/runs/{id}/approvals`, `PATCH /agent/approvals/{id}` — the inner loop's (`../src`) own persisted run state, not agent-facing tools; see `../src/INNER_LOOP.md` |
+| Loyalty | `GET /loyalty/{householdId}/balance`, `POST /loyalty/{householdId}/redeem` (write_financial — see Gateway below) |
+| Event log | `POST /event-log`, `GET /event-log` (always scoped to the caller's own household) |
+| Auth | `POST /auth/signup`, `POST /auth/login`, `GET /auth/me` — see `../GATEWAY.md` |
+| Gateway / policy engine | `GET /gateway/pending-actions`, `POST /gateway/pending-actions/{id}/resolve` — see `../GATEWAY.md` |
 
 ## Semantic search endpoints
 
@@ -65,6 +74,17 @@ same caveat noted on the seed data in `../MemorySetup`. Set
 transaction (`asyncpg` connection + `SELECT ... FOR UPDATE` on the
 slot/inventory rows they touch), so two concurrent bookings can't
 double-book the same slot or suite night.
+
+## Auth & Gateway
+
+`app/auth.py` (JWT issue/verify, password hashing, the `require_household`/
+`require_pet` FastAPI dependencies added to every route) and
+`app/gateway.py` (risk-class lookup, threshold check, the
+approve/reject-and-execute pending-action flow) are the two new modules
+behind all of this. `JWT_SECRET` in `.env` must be set — there's no
+fallback, unlike the DB connection settings. Full design, verified
+end-to-end test results, and the bugs found while building this in
+`../GATEWAY.md`.
 
 ## Event log
 

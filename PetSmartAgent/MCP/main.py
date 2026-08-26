@@ -14,6 +14,7 @@ from app.tools import (  # noqa: E402,F401 — imported for @mcp.tool registrati
     petshotel,
     preferences,
     salon,
+    skills,
     subscriptions,
 )
 

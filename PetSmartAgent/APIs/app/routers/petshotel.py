@@ -1,10 +1,11 @@
 import asyncio
 from datetime import date
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
-from app import db
+from app import db, gateway
+from app.auth import CurrentUser, get_current_user, require_household_match, require_pet_match
 from app.embeddings import embed_text, to_pg_vector
 from app.errors import ApiError
 
@@ -12,12 +13,12 @@ router = APIRouter()
 
 
 @router.get("/petshotel/packages")
-async def list_packages():
+async def list_packages(user: CurrentUser = Depends(get_current_user)):
     return await db.fetch("SELECT * FROM petshotel.packages WHERE is_active = true ORDER BY daily_rate")
 
 
 @router.get("/petshotel/packages/search")
-async def search_packages(q: str, limit: int | None = None):
+async def search_packages(q: str, limit: int | None = None, user: CurrentUser = Depends(get_current_user)):
     vec = to_pg_vector(await embed_text(q))
     return await db.fetch(
         """
@@ -52,7 +53,9 @@ async def nights_availability(suite_id: str, from_date: date, to_date: date) -> 
 
 
 @router.get("/petshotel/availability")
-async def get_availability(from_date: str, to_date: str, suite_id: str | None = None):
+async def get_availability(
+    from_date: str, to_date: str, suite_id: str | None = None, user: CurrentUser = Depends(get_current_user)
+):
     parsed_from, parsed_to = date.fromisoformat(from_date), date.fromisoformat(to_date)
     if suite_id:
         return await nights_availability(suite_id, parsed_from, parsed_to)
@@ -71,12 +74,20 @@ class HoldReservation(BaseModel):
     notes: str | None = None
 
 
-@router.post("/petshotel/reservations", status_code=201)
-async def hold_reservation(body: HoldReservation):
-    pkg = await db.fetchrow("SELECT * FROM petshotel.packages WHERE package_id = $1", body.package_id)
+async def _package_daily_rate(package_id: str) -> float:
+    pkg = await db.fetchrow("SELECT daily_rate FROM petshotel.packages WHERE package_id = $1", package_id)
     if not pkg:
         raise ApiError(404, "Package not found")
+    return float(pkg["daily_rate"])
 
+
+# The write_financial executor — see salon.py's _execute_book_appointment for
+# why this is a standalone function registered with the gateway rather than
+# inline in the route: it's what actually runs, either immediately (under
+# threshold) or later once a human approves a held one.
+async def _execute_hold_reservation(tool_input: dict) -> dict:
+    body = HoldReservation(**tool_input)
+    daily_rate = await _package_daily_rate(body.package_id)
     check_in = date.fromisoformat(body.check_in_date)
     check_out = date.fromisoformat(body.check_out_date)
 
@@ -114,7 +125,7 @@ async def hold_reservation(body: HoldReservation):
             check_out,
         )
 
-        total_price = float(pkg["daily_rate"]) * len(nights)
+        total_price = daily_rate * len(nights)
         row = await conn.fetchrow(
             """
             INSERT INTO petshotel.reservations
@@ -134,8 +145,43 @@ async def hold_reservation(body: HoldReservation):
         return dict(row)
 
 
+gateway.register_executor("hold_boarding_slot", _execute_hold_reservation)
+
+
+@router.post("/petshotel/reservations", status_code=201)
+async def hold_reservation(body: HoldReservation, user: CurrentUser = Depends(get_current_user)):
+    require_household_match(user, body.household_id)
+    await require_pet_match(user, body.pet_id)
+
+    # Hard refusal, before anything else — Pet Family Docs/outer-loop/
+    # gateway/01's "identity always, policy conditionally" ordering doesn't
+    # cover this case explicitly, but the same principle applies: check the
+    # thing that can't have a legitimate exception before spending any
+    # effort on pricing/availability. No-op if this household has no
+    # require_vaccination policy_rule for this pet.
+    await gateway.check_vaccination_requirement(household_id=body.household_id, pet_id=body.pet_id, tool_name="hold_boarding_slot")
+
+    daily_rate = await _package_daily_rate(body.package_id)
+    nights_count = (date.fromisoformat(body.check_out_date) - date.fromisoformat(body.check_in_date)).days
+    amount = daily_rate * nights_count
+
+    # Must happen BEFORE the mutation — see salon.py's book_appointment for
+    # the same note. If this raises PendingApproval, _execute_hold_reservation
+    # never runs, so no slots get locked and no reservation row is created.
+    await gateway.gate_action(
+        household_id=body.household_id, tool_name="hold_boarding_slot", tool_input=body.model_dump(), amount=amount
+    )
+    return await _execute_hold_reservation(body.model_dump())
+
+
 @router.post("/petshotel/reservations/{reservation_id}/cancel")
-async def cancel_reservation(reservation_id: str):
+async def cancel_reservation(reservation_id: str, user: CurrentUser = Depends(get_current_user)):
+    existing = await db.fetchrow("SELECT household_id FROM petshotel.reservations WHERE reservation_id = $1", reservation_id)
+    if not existing:
+        raise ApiError(404, "Reservation not found")
+    if str(existing["household_id"]) != user.household_id:
+        raise ApiError(403, "Not authorized for this reservation")
+
     async with db.transaction() as conn:
         r = await conn.fetchrow(
             """

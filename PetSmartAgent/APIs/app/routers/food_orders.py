@@ -1,6 +1,7 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
 from app import db
+from app.auth import CurrentUser, get_current_user, require_household
 from app.embeddings import embed_text, to_pg_vector
 from app.errors import ApiError
 
@@ -8,9 +9,17 @@ router = APIRouter()
 
 
 # Catalog browse/search. With `q`, ranks by semantic similarity over
-# product_embeddings; without it, a plain filtered list.
+# product_embeddings; without it, a plain filtered list. Not household-scoped
+# — any logged-in user can browse the shared catalog — so this only needs
+# get_current_user (someone logged in at all), not require_household.
 @router.get("/food-orders/products")
-async def search_products(q: str | None = None, category: str | None = None, species: str | None = None, limit: int | None = None):
+async def search_products(
+    q: str | None = None,
+    category: str | None = None,
+    species: str | None = None,
+    limit: int | None = None,
+    user: CurrentUser = Depends(get_current_user),
+):
     max_rows = limit or 20
 
     if q:
@@ -59,7 +68,9 @@ ORDER_ITEMS_SUBQUERY = """
 
 
 @router.get("/food-orders/orders")
-async def get_orders(household_id: str, pet_id: str | None = None, status: str | None = None):
+async def get_orders(
+    household_id: str, pet_id: str | None = None, status: str | None = None, user: CurrentUser = Depends(require_household)
+):
     return await db.fetch(
         f"""
         SELECT o.*, c.full_name, {ORDER_ITEMS_SUBQUERY}
@@ -77,7 +88,7 @@ async def get_orders(household_id: str, pet_id: str | None = None, status: str |
 
 
 @router.get("/food-orders/orders/{order_id}")
-async def get_order(order_id: str):
+async def get_order(order_id: str, user: CurrentUser = Depends(get_current_user)):
     order = await db.fetchrow(
         f"""
         SELECT o.*, c.full_name, {ORDER_ITEMS_SUBQUERY}
@@ -89,4 +100,9 @@ async def get_order(order_id: str):
     )
     if not order:
         raise ApiError(404, "Order not found")
+    # order_id alone doesn't reveal which household it belongs to until
+    # fetched — no {household_id} path segment to check up front here, so
+    # the ownership check has to happen after the lookup instead of before.
+    if str(order["household_id"]) != user.household_id:
+        raise ApiError(403, "Not authorized for this order")
     return order

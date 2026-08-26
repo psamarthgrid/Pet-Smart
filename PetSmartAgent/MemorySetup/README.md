@@ -32,6 +32,9 @@ table-by-table detail:
 
 - Docker Desktop running
 - `docker compose` v2 (bundled with recent Docker Desktop)
+- Python 3 + a local `.venv` for the migration tooling (Alembic) — see
+  "Changing the schema" below. Only needed to apply schema changes past
+  001-012, not to run the app.
 
 ## First-time setup
 
@@ -39,6 +42,10 @@ table-by-table detail:
 cd PetSmartAgent/MemorySetup
 cp .env.example .env      # edit credentials if you want non-default ones
 make up                   # or: docker compose up -d
+
+python3 -m venv .venv
+.venv/bin/pip install -r requirements-migrate.txt
+make migrate               # applies 013+ (001-012 already ran via the init scripts above)
 ```
 
 The files in `sql/` run once, in filename order, against a **fresh** data
@@ -75,11 +82,22 @@ user/pw:  from your .env
 | `007_salon_schema.sql` | `salon` schema — `groomers`, `services`, `service_embeddings`, `calendar_slots` (carries `pet_id`), `appointments` |
 | `008_petshotel_schema.sql` | `petshotel` schema — `suites`, `packages` (bronze/silver/gold/platinum), `package_embeddings`, `slots` (carries `pet_id`), `reservations` |
 | `009_loyalty_schema.sql` | `loyalty` schema — `accounts` (points balance), `redemptions` |
+| `010_agent_schema.sql` | `agent` schema — `runs`, `tasks`, `approvals`: the inner loop's own persisted run state (see `../src/INNER_LOOP.md`) |
+| `011_auth_schema.sql` | `auth` schema — `users`: email/password login, one household per user (see `../GATEWAY.md`) |
+| `012_gateway_schema.sql` | `gateway` schema — `tool_risk_classes`, `household_policy`, `pending_actions`: the real policy engine + approval hold (see `../GATEWAY.md`) |
 | `900_seed_example.sql` | Demo household + Bella/Max, matching the docs' worked examples. Delete this file (or truncate the tables) if you don't want demo rows. |
 | `901_seed_food_orders.sql` | Demo customer/products/order for the seeded household |
 | `902_seed_salon.sql` | Demo groomer/services/appointments (one past + completed, one upcoming) |
 | `903_seed_petshotel.sql` | Demo suites/packages/reservations (Max's upcoming hold, Bella's past stay) |
 | `904_seed_loyalty.sql` | Demo points balance + one redemption for the seeded household |
+| `905_seed_auth.sql` | Demo login for the seeded household — `demo@example.com` / `DemoPass123!` |
+| `906_seed_gateway.sql` | Risk class for all 43 MCP tools + the demo household's default policy thresholds |
+
+**Past 012, schema changes are Alembic revisions, not `sql/` files — see
+"Changing the schema" above.** As of the Policy + Skills pass:
+`ff30597409d4` (gateway.policy_rules, policy_revisions, auto_adapt_skills)
+and `247f6a4b829d` (skills.skills, skill_revisions, +3 tool_risk_classes
+rows for list_skills/teach_skill/update_skill — bringing the total to 46).
 
 `queries/examples.sql` is **not** auto-run — it's a set of hand-run examples
 (structured lookup, task-scoped pulls, semantic search, event log replay).
@@ -87,13 +105,40 @@ Run it via `make psql` and paste statements in as needed.
 
 ## Changing the schema
 
-- Edit the relevant file under `sql/`.
-- Since init scripts only run once per data volume, apply the change with:
-  ```bash
-  make reset     # docker compose down -v && docker compose up -d
-  ```
-  This **deletes all data** in the local container — fine for dev, not for
-  anything you care about keeping.
+**`sql/001` through `sql/012` are frozen.** They're docker-entrypoint init
+scripts — they only run once, against a fresh volume, and `make reset`
+(which deletes all data) is the only way to re-run them. That made
+hand-applying new DDL to a long-lived database guaranteed to drift from
+what a fresh volume gets, with no record of what was applied where. **Every
+schema change from here on is an Alembic migration under `alembic/versions/`
+instead** — see `alembic/README` and the baseline revision's docstring
+(`alembic/versions/a57cea59468a_baseline_001_through_012.py`) for why 001-012
+stay untouched rather than becoming migrations themselves.
+
+Two paths, and they must reach the same schema:
+
+```bash
+# Fresh volume — 001-012 via docker init, then 013+ via Alembic:
+make reset          # docker compose down -v && up -d, waits for Postgres, then...
+make migrate        # ...alembic upgrade head — runs automatically as part of `make reset`
+
+# Existing database you want to keep the data in — 013+ only:
+make migrate        # alembic upgrade head; idempotent, no-ops if already current
+```
+
+To add a schema change:
+1. `cd MemorySetup && .venv/bin/alembic revision -m "add whatever"`
+2. Write the change as raw SQL inside `upgrade()`/`downgrade()` via
+   `op.execute(...)` — there's no ORM here, so no autogenerate; `env.py`
+   (`target_metadata = None`) reflects that deliberately.
+3. `make migrate` to apply it locally.
+
+First-time setup for a database that predates Alembic (i.e., anything
+migrated before this tooling existed): `.venv/bin/alembic stamp
+a57cea59468a` once, to record 001-012 as already applied without
+re-running them — never `alembic upgrade` from empty history against a
+database that already has these tables, or every `CREATE TABLE` will
+collide with what's already there.
 
 ## Embedding dimension
 

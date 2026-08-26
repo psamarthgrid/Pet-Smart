@@ -1,0 +1,293 @@
+.skills-page {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  background: var(--color-surface);
+  overflow-y: auto;
+  padding: 1.5rem 2rem;
+  gap: 1.5rem;
+}
+
+.skills-header h2 {
+  margin: 0 0 0.25rem 0;
+  color: var(--color-darkest);
+}
+
+.skills-subtitle {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.9rem;
+  opacity: 0.85;
+}
+
+.loading, .empty-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  color: var(--color-text-muted);
+  opacity: 0.7;
+  font-size: 1rem;
+}
+
+.error-banner {
+  background: #fbeceb;
+  border: 1px solid #b3261e;
+  color: #8a1e18;
+  padding: 1rem;
+  border-radius: 6px;
+  font-size: 0.9rem;
+}
+
+.domain-group {
+  animation: fadeIn 0.3s ease;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.domain-title {
+  margin: 0 0 0.75rem 0;
+  color: var(--color-darkest);
+  font-size: 0.95rem;
+  text-transform: capitalize;
+  border-bottom: 1px solid var(--color-border);
+  padding-bottom: 0.4rem;
+}
+
+.skills-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.skill-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 1rem 1.25rem;
+}
+
+.skill-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.skill-badges {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.scope-badge {
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+  background: var(--color-cream);
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  padding: 0.15rem 0.5rem;
+}
+
+.actor-badge {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  border-radius: 4px;
+  padding: 0.15rem 0.5rem;
+}
+
+.actor-badge.actor-human {
+  color: var(--color-darkest);
+  background: #eef7ee;
+  border: 1px solid #2f7a3d;
+}
+
+.actor-badge.actor-agent {
+  color: var(--color-darkest);
+  background: #fdf1e4;
+  border: 1px solid var(--color-accent);
+}
+
+.lock-btn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-size: 1rem;
+  padding: 0 0.25rem;
+  line-height: 1;
+}
+
+.skill-text {
+  margin: 0;
+  color: var(--color-darkest);
+  font-size: 0.95rem;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.skill-text:hover {
+  color: var(--color-accent);
+}
+
+.edit-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.edit-row textarea {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  background: var(--color-cream);
+  color: var(--color-darkest);
+  font-size: 0.9rem;
+  min-height: 60px;
+  font-family: inherit;
+}
+
+.edit-buttons {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.save-btn, .add-btn {
+  background: var(--color-accent);
+  border: 1px solid var(--color-accent);
+  color: white;
+  padding: 0.4rem 1rem;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 0.85rem;
+}
+
+.cancel-btn, .link-btn {
+  background: none;
+  border: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+  padding: 0.4rem 1rem;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 0.85rem;
+}
+
+.skill-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.link-btn {
+  background: none;
+  border: none;
+  color: var(--color-accent);
+  padding: 0.2rem 0;
+  cursor: pointer;
+  font-size: 0.8rem;
+  text-decoration: underline;
+}
+
+.revoke-btn {
+  background: none;
+  border: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+  padding: 0.3rem 0.85rem;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 0.8rem;
+  transition: all 0.2s;
+  margin-left: auto;
+}
+
+.revoke-btn:hover {
+  background: #b3261e;
+  border-color: #b3261e;
+  color: white;
+}
+
+.revisions-timeline {
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px dashed var(--color-border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.revision-row {
+  display: flex;
+  gap: 0.75rem;
+  align-items: baseline;
+  font-size: 0.8rem;
+  flex-wrap: wrap;
+}
+
+.revision-action {
+  font-weight: 600;
+  text-transform: uppercase;
+  font-size: 0.7rem;
+  padding: 0.1rem 0.4rem;
+  border-radius: 3px;
+  background: var(--color-cream);
+  border: 1px solid var(--color-border);
+}
+
+.revision-actor {
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+}
+
+.revision-text {
+  color: var(--color-darkest);
+  flex: 1;
+}
+
+.revision-date {
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.teach-section {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 1.5rem;
+}
+
+.teach-section h3 {
+  margin: 0 0 1rem 0;
+  color: var(--color-darkest);
+}
+
+.teach-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  max-width: 420px;
+}
+
+.teach-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  font-size: 0.85rem;
+  color: var(--color-text-muted);
+}
+
+.teach-form select, .teach-form textarea {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  background: var(--color-cream);
+  color: var(--color-darkest);
+  font-size: 0.95rem;
+  font-family: inherit;
+}
+
+.teach-form textarea {
+  min-height: 70px;
+}

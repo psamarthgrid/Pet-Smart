@@ -1,6 +1,7 @@
 import asyncio
 import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import Literal
 
@@ -40,15 +41,24 @@ def _agent_container_env() -> list[str]:
     """
     values = dotenv_values(_SRC_DIR / ".env")
     flags = []
-    for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "SANDBOX_OPENAI_API_KEY"):
+    for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "SANDBOX_DB_RO_USER", "SANDBOX_DB_RO_PASSWORD"):
         if values.get(key):
             flags += ["-e", f"{key}={values[key]}"]
     api_port = os.getenv("API_PORT", "4000")
     agent_api_port = os.getenv("AGENT_API_PORT", "4001")
+    pg_port = values.get("PGPORT", "5442")
+    pg_database = values.get("PGDATABASE", "pet_family_memory")
     flags += [
         "-e", f"API_BASE_URL=http://host.docker.internal:{api_port}",
         "-e", f"MCP_API_BASE_URL=http://host.docker.internal:{agent_api_port}",
         "-e", "OLLAMA_BASE_URL=http://host.docker.internal:11434",
+        # The sandbox fallback's query_db action (src/sandbox/executor.py)
+        # connects to Postgres directly with the read-only role above — same
+        # 'localhost inside the container isn't the host' rewrite as the
+        # other service URLs.
+        "-e", "PGHOST=host.docker.internal",
+        "-e", f"PGPORT={pg_port}",
+        "-e", f"PGDATABASE={pg_database}",
     ]
     return flags
 
@@ -102,7 +112,7 @@ async def _create_run_row(
     (and can be handed straight back to the HTTP caller) BEFORE anything
     is ever spawned. See _spawn_agent_container's own docstring for why
     that ordering is what actually matters here."""
-    return await db.fetchrow(
+    run = await db.fetchrow(
         """
         INSERT INTO agent.runs (household_id, goal, trigger_type, trigger_source, context)
         VALUES ($1, $2, $3, $4, $5)
@@ -114,6 +124,31 @@ async def _create_run_row(
         trigger_source,
         context or {},
     )
+    await _append_message(run["run_id"], "user", goal)
+    return run
+
+
+async def _append_message(run_id, role: str, content: str) -> None:
+    """One conversational turn, timestamped. This is what makes the chat
+    transcript renderable in the order things actually happened —
+    agent.runs.final_response is overwritten on every turn, so it can only
+    ever show the newest reply, and context.follow_up_messages carries no
+    timestamps at all. See the be71c4d9f2a0 migration.
+
+    Never raises into the caller's path: a run whose message log missed a row
+    is a cosmetic problem, and must not be able to fail the run itself or
+    reject a mutation that already happened."""
+    if not (content or "").strip():
+        return
+    try:
+        await db.execute(
+            "INSERT INTO agent.messages (run_id, role, content) VALUES ($1, $2, $3)",
+            run_id,
+            role,
+            content,
+        )
+    except Exception as err:  # noqa: BLE001 — transcript bookkeeping, never fatal
+        print(f"[messages] failed to record {role} turn for run {run_id}: {err}", file=sys.stderr)
 
 
 class CreateRun(BaseModel):
@@ -153,7 +188,18 @@ async def _get_run_json(run_id: str, user: CurrentUser) -> dict:
     run = await _require_run(run_id, user)
     tasks = await db.fetch("SELECT * FROM agent.tasks WHERE run_id = $1 ORDER BY sequence, created_at", run_id)
     approvals = await db.fetch("SELECT * FROM agent.approvals WHERE run_id = $1 ORDER BY requested_at", run_id)
-    return dict(run) | {"tasks": [dict(t) for t in tasks], "approvals": [dict(a) for a in approvals]}
+    questions = await db.fetch("SELECT * FROM agent.questions WHERE run_id = $1 ORDER BY requested_at", run_id)
+    messages = await db.fetch(
+        "SELECT * FROM agent.messages WHERE run_id = $1 ORDER BY created_at", run_id
+    )
+    return dict(run) | {
+        "tasks": [dict(t) for t in tasks],
+        "approvals": [dict(a) for a in approvals],
+        "questions": [dict(q) for q in questions],
+        # The chat transcript, in the order it happened — rides the existing
+        # WebSocket state broadcast so the UI needs no extra fetch.
+        "messages": [dict(m) for m in messages],
+    }
 
 
 @router.get("/agent/runs/{run_id}")
@@ -183,6 +229,12 @@ class RecordLlmCall(BaseModel):
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     reasoning_tokens: int | None = None
+    # How much of prompt_tokens was a cache hit vs newly written to the
+    # provider's cache — see loop/plan.py's growing-conversation design and
+    # models/tracing.py. Lets the audit page show whether caching is
+    # actually happening on a given run, not just whether it should be.
+    cached_tokens: int | None = None
+    cache_write_tokens: int | None = None
     duration_ms: int = 0
     error: str | None = None
 
@@ -200,9 +252,10 @@ async def record_llm_call(run_id: str, body: RecordLlmCall, user: CurrentUser = 
             run_id, iteration, stage, task_name, tier, provider, model,
             prompt, response, parsed_ok,
             prompt_tokens, completion_tokens, reasoning_tokens,
+            cached_tokens, cache_write_tokens,
             duration_ms, error
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15, $16, $17)
         RETURNING llm_call_id, created_at
         """,
         run_id,
@@ -223,6 +276,8 @@ async def record_llm_call(run_id: str, body: RecordLlmCall, user: CurrentUser = 
         body.prompt_tokens,
         body.completion_tokens,
         body.reasoning_tokens,
+        body.cached_tokens,
+        body.cache_write_tokens,
         body.duration_ms,
         body.error,
     )
@@ -261,6 +316,13 @@ def _timing_summary(run: dict, tasks: list[dict], llm_calls: list[dict]) -> dict
         entry["calls"] += 1
         entry["ms"] += call.get("duration_ms") or 0
 
+    # Whether loop/plan.py's growing-conversation cache design is actually
+    # landing on this run, not just whether it should be — the audit page's
+    # answer to "is the cache doing anything" needs a real number, not a
+    # claim.
+    cached_tokens = sum(c.get("cached_tokens") or 0 for c in llm_calls)
+    prompt_tokens = sum(c.get("prompt_tokens") or 0 for c in llm_calls)
+
     return {
         "total_ms": total_ms,
         "llm_ms": llm_ms,
@@ -274,6 +336,9 @@ def _timing_summary(run: dict, tasks: list[dict], llm_calls: list[dict]) -> dict
         "slowest_call_ms": max((c.get("duration_ms") or 0 for c in llm_calls), default=0),
         "failed_parses": sum(1 for c in llm_calls if c.get("parsed_ok") is False),
         "errors": sum(1 for c in llm_calls if c.get("error")),
+        "prompt_tokens": prompt_tokens,
+        "cached_tokens": cached_tokens,
+        "cache_hit_pct": round(100 * cached_tokens / prompt_tokens) if prompt_tokens else None,
     }
 
 
@@ -285,6 +350,7 @@ async def get_run_trace(run_id: str, user: CurrentUser = Depends(get_current_use
     run = await _require_run(run_id, user)
     tasks = await db.fetch("SELECT * FROM agent.tasks WHERE run_id = $1 ORDER BY sequence, created_at", run_id)
     approvals = await db.fetch("SELECT * FROM agent.approvals WHERE run_id = $1 ORDER BY requested_at", run_id)
+    questions = await db.fetch("SELECT * FROM agent.questions WHERE run_id = $1 ORDER BY requested_at", run_id)
     llm_calls = await db.fetch("SELECT * FROM agent.llm_calls WHERE run_id = $1 ORDER BY created_at", run_id)
 
     tasks = [dict(t) for t in tasks]
@@ -292,6 +358,7 @@ async def get_run_trace(run_id: str, user: CurrentUser = Depends(get_current_use
     return dict(run) | {
         "tasks": tasks,
         "approvals": [dict(a) for a in approvals],
+        "questions": [dict(q) for q in questions],
         "llm_calls": llm_calls,
         "timing": _timing_summary(dict(run), tasks, llm_calls),
     }
@@ -343,6 +410,10 @@ async def continue_run(run_id: str, body: ContinueRun, user: CurrentUser = Depen
     an argument here, never generated by the child) — this just drops the
     now-pointless stdout read to match."""
     await _require_run(run_id, user)
+    # The follow-up turn is recorded by InnerLoop.continue_run, not here —
+    # cli.py drives that method directly without ever touching this route, and
+    # the transcript has to be complete regardless of which entry point was
+    # used. Appending here as well would double-record the web UI's turns.
     await _spawn_agent_container(["continue", run_id, body.message, mint_agent_token(user)])
     return {"run_id": run_id, "status": "continuing"}
 
@@ -366,7 +437,7 @@ async def list_runs(status: str | None = None, limit: int | None = None, user: C
 
 
 class UpdateRun(BaseModel):
-    status: Literal["running", "awaiting_approval", "completed", "failed", "cancelled"] | None = None
+    status: Literal["running", "awaiting_approval", "awaiting_input", "completed", "failed", "cancelled"] | None = None
     context: dict | None = None
     final_response: str | None = None
 
@@ -382,10 +453,15 @@ async def update_run(run_id: str, body: UpdateRun, user: CurrentUser = Depends(g
     if "status" in fields and fields["status"] in ("completed", "failed", "cancelled"):
         sets.append("completed_at = now()")
     values.append(run_id)
-    return await db.fetchrow(
+    updated = await db.fetchrow(
         f"UPDATE agent.runs SET {', '.join(sets)}, updated_at = now() WHERE run_id = ${len(values)} RETURNING *",
         *values,
     )
+    # This column gets overwritten every turn, so the transcript needs each
+    # reply appended as its own turn or all but the last one is lost.
+    if fields.get("final_response"):
+        await _append_message(run_id, "assistant", fields["final_response"])
+    return updated
 
 
 # --- Tasks ------------------------------------------------------------------
@@ -559,3 +635,98 @@ async def resolve_approval_and_resume(approval_id: str, body: ResolveApproval, u
     run_id = str(approval["run_id"])
     await _spawn_agent_container(["resolve", run_id, approval_id, body.status, mint_agent_token(user)])
     return {"run_id": run_id, "approval_id": approval_id, "status": "resolving"}
+
+
+# --- Questions ---------------------------------------------------------------
+# The inner loop's *other* pause: a run.status = 'awaiting_input' point where
+# the model has run out of information, not permission. Unlike approvals
+# there is no gateway.pending_actions counterpart (a question gates nothing)
+# and no dedicated resolve-and-resume route: the household just answers in
+# chat, and src/loop/orchestrator.py's continue_run resolves the pending
+# question itself before re-entering the loop — see the agent_questions
+# migration's docstring.
+
+
+class CreateQuestion(BaseModel):
+    task_id: str | None = None
+    question_text: str
+    # Pickable shortcuts for the household, rendered as buttons in chat. An
+    # empty list is the normal case for an open-ended question, and even when
+    # options are present a typed answer still resolves the question.
+    options: list[str] = []
+
+
+@router.post("/agent/runs/{run_id}/questions", status_code=201)
+async def create_question(run_id: str, body: CreateQuestion, user: CurrentUser = Depends(get_current_user)):
+    await _require_run(run_id, user)
+    return await db.fetchrow(
+        """
+        INSERT INTO agent.questions (run_id, task_id, question_text, options)
+        VALUES ($1, $2, $3, $4) RETURNING *
+        """,
+        run_id,
+        body.task_id,
+        body.question_text,
+        body.options,
+    )
+
+
+class CreateMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
+@router.post("/agent/runs/{run_id}/messages", status_code=201)
+async def create_message(run_id: str, body: CreateMessage, user: CurrentUser = Depends(get_current_user)):
+    """One conversational turn. Called by the inner loop for a follow-up
+    message, so the transcript is recorded wherever the loop was entered from
+    — the chat UI's /continue route and cli.py's direct InnerLoop call alike.
+    Run creation and final responses record themselves in _create_run_row and
+    update_run, which both paths already go through."""
+    await _require_run(run_id, user)
+    await _append_message(run_id, body.role, body.content)
+    return {"run_id": run_id, "role": body.role}
+
+
+class ResolveQuestion(BaseModel):
+    answer_text: str
+
+
+async def _require_question(question_id: str, user: CurrentUser) -> dict:
+    question = await db.fetchrow(
+        """
+        SELECT q.*, r.household_id AS run_household_id
+        FROM agent.questions q JOIN agent.runs r ON r.run_id = q.run_id
+        WHERE q.question_id = $1
+        """,
+        question_id,
+    )
+    if not question:
+        raise ApiError(404, "Question not found")
+    if question["run_household_id"] is not None and str(question["run_household_id"]) != user.household_id:
+        raise ApiError(403, "Not authorized for this question")
+    return question
+
+
+# resolved_by comes from the authenticated caller for the same reason it does
+# on resolve_approval — but note who the caller actually is here: this is
+# called by the agent process itself (src/state/store.py's resolve_question,
+# from InnerLoop.continue_run), using the freshly-minted agent token for the
+# run, at the moment the household's chat reply is folded in as the answer.
+@router.patch("/agent/questions/{question_id}")
+async def resolve_question(question_id: str, body: ResolveQuestion, user: CurrentUser = Depends(get_current_user)):
+    await _require_question(question_id, user)
+    question = await db.fetchrow(
+        """
+        UPDATE agent.questions
+        SET status = 'answered', answer_text = $1, resolved_by = $2, resolved_at = now()
+        WHERE question_id = $3 AND status = 'pending'
+        RETURNING *
+        """,
+        body.answer_text,
+        user.user_id,
+        question_id,
+    )
+    if not question:
+        raise ApiError(404, "Pending question not found")
+    return question

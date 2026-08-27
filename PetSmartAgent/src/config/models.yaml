@@ -91,11 +91,10 @@ tasks:
   answer_question: planning            # Answer stage: a pure question, answered from gathered context only
   observe_result: planning             # Observe stage: did this work, is anything left to do
   summarize_run: fast_routing          # Final response to the person, grounded in task results
-
-# The fallback sandbox (src/sandbox) is a separate concern from the tiers
-# above — it uses OpenAI's own Agents SDK (SandboxAgent) for its internal
-# reasoning, not a tier from this file. See src/sandbox/executor.py and
-# src/INNER_LOOP.md for why, and SANDBOX_OPENAI_API_KEY in .env.example.
-sandbox:
-  enabled_env: SANDBOX_OPENAI_API_KEY   # sandbox reports itself unavailable if this isn't set
-  provider: docker
+  # The sandbox fallback (src/sandbox/executor.py) — a task Plan proposes
+  # with tool_name: null. Runs a local Docker container plus (for read-only
+  # data-analysis actions) a dedicated read-only Postgres role; this tier is
+  # only its own internal reasoning about what to do next. fast_routing, not
+  # a bigger tier: the sandbox's job is "do the smallest amount of work
+  # needed", same intent as the gpt-4o-mini default this replaces.
+  sandbox_fallback: fast_routing

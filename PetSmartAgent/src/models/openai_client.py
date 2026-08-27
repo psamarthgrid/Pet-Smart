@@ -92,6 +92,7 @@ class OpenAIClient(ModelClient):
             # would otherwise surface downstream as a confusing JSON parse
             # error rather than "you capped it too low".
             usage = data.get("usage", {}) or {}
+            prompt_details = usage.get("prompt_tokens_details") or {}
             reasoning = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
 
             if choice.get("finish_reason") == "length" and not (content or "").strip():
@@ -105,4 +106,13 @@ class OpenAIClient(ModelClient):
                 prompt_tokens=usage.get("prompt_tokens"),
                 completion_tokens=usage.get("completion_tokens"),
                 reasoning_tokens=reasoning,
+                # Verified live rather than assumed: this endpoint's cache is
+                # a whole-request match (a later request whose message array
+                # extends a prior one verbatim), not the partial/block-level
+                # prefix caching real OpenAI documents — see loop/plan.py.
+                # cache_write_tokens is reported alongside cached_tokens on
+                # every call; when a call is a cache hit, cache_write_tokens
+                # comes back 0 and cached_tokens carries the reused count.
+                cached_tokens=prompt_details.get("cached_tokens"),
+                cache_write_tokens=prompt_details.get("cache_write_tokens"),
             )

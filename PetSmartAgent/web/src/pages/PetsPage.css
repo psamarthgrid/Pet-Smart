@@ -1,0 +1,355 @@
+/* Shared page chrome (.page, .card, .field-*) is in src/page.css. Everything
+   here is Pets-specific. */
+
+.pet-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 26px;
+}
+
+.switcher-chip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--border-card);
+  border-radius: 14px;
+  background: var(--color-surface);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text);
+  padding: 8px 16px 8px 8px;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.switcher-chip:hover {
+  border-color: var(--accent-yellow);
+}
+
+.switcher-chip.active {
+  border-color: var(--accent-yellow);
+  background: var(--color-cream);
+  color: var(--accent-deep);
+}
+
+.switcher-chip .pet-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+}
+
+/* --- hero -------------------------------------------------------------- */
+
+.pet-hero {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin-bottom: 24px;
+}
+
+.pet-hero h2 {
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+  margin: 0 0 4px;
+  color: var(--color-text);
+}
+
+.pet-hero p {
+  font-size: 14px;
+  color: var(--color-text-muted);
+  margin: 0;
+}
+
+/* --- card grid --------------------------------------------------------- */
+
+/* CSS columns rather than a grid: these cards have wildly different heights
+   (a filled-in Details card next to an empty Medications card), and a grid
+   row is only as short as its tallest cell — which left ragged dead space
+   under every short card. Columns pack them tight instead. */
+.pet-grid {
+  column-width: 340px;
+  column-gap: 16px;
+}
+
+.pet-grid > .card {
+  /* Keeps a card from being split across two columns mid-field. */
+  break-inside: avoid;
+  margin-bottom: 16px;
+}
+
+.card-title-note {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  text-transform: none;
+  color: var(--text-faint);
+}
+
+.card-empty {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--color-text-muted);
+}
+
+/* --- fields ------------------------------------------------------------ */
+
+.field-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px 18px;
+}
+
+.field-grid.one-col {
+  grid-template-columns: 1fr;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.field-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  color: var(--color-text-muted);
+}
+
+.field-value {
+  font-size: 13.5px;
+  color: var(--color-text);
+  word-break: break-word;
+}
+
+.field input,
+.field select {
+  font-family: inherit;
+  font-size: 13.5px;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 1px solid var(--border-input);
+  border-radius: 8px;
+  padding: 8px 10px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.field input:focus,
+.field select:focus {
+  outline: none;
+  border-color: var(--accent-yellow);
+}
+
+/* --- item lists -------------------------------------------------------- */
+
+.item-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.item-list li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--border-row);
+  font-size: 13.5px;
+}
+
+.item-list li:last-child {
+  border-bottom: none;
+}
+
+.item-main {
+  color: var(--color-text);
+  font-weight: 500;
+}
+
+.item-sub {
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.item-icon {
+  color: var(--accent-orange);
+  flex-shrink: 0;
+}
+
+.item-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--accent-deep);
+  background: var(--color-cream);
+  border-radius: 20px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+.item-tag.sev-high {
+  color: var(--status-fail);
+  background: #FBE6DF;
+}
+
+.item-tag.sev-medium {
+  color: #8A5A12;
+  background: #FBEFD8;
+}
+
+.item-tag.sev-low {
+  color: var(--status-done);
+  background: var(--status-done-bg);
+}
+
+.item-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+}
+
+/* --- buttons ----------------------------------------------------------- */
+
+.edit-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.btn-primary,
+.btn-ghost,
+.btn-tiny {
+  font-family: inherit;
+  font-weight: 600;
+  border-radius: 9px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.btn-primary {
+  background: var(--accent-yellow);
+  border: none;
+  color: #000;
+  font-size: 13px;
+  padding: 8px 18px;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--accent-orange-deep);
+}
+
+.btn-ghost {
+  background: var(--color-surface);
+  border: 1px solid var(--border-input);
+  color: var(--color-text-muted);
+  font-size: 13px;
+  padding: 8px 16px;
+}
+
+.btn-ghost:hover {
+  color: var(--accent-deep);
+  border-color: var(--border-cream);
+}
+
+.btn-tiny {
+  background: var(--color-surface);
+  border: 1px solid var(--border-input);
+  color: var(--accent-deep);
+  font-size: 11.5px;
+  padding: 5px 10px;
+  border-radius: 7px;
+}
+
+.btn-tiny:hover:not(:disabled) {
+  background: var(--color-cream);
+  border-color: var(--border-cream);
+}
+
+.btn-primary:disabled,
+.btn-tiny:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* --- add form / dietary preference ------------------------------------- */
+
+.add-form {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-row);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dietary-form {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-row);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dietary-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.dietary-row select {
+  flex-shrink: 0;
+  width: auto;
+  font-family: inherit;
+  font-size: 13px;
+  border: 1px solid var(--border-input);
+  border-radius: 8px;
+  padding: 7px 9px;
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.dietary-row input {
+  flex: 1;
+  min-width: 0;
+  font-family: inherit;
+  font-size: 13.5px;
+  border: 1px solid var(--border-input);
+  border-radius: 8px;
+  padding: 7px 10px;
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.dietary-row input:focus,
+.dietary-row select:focus {
+  outline: none;
+  border-color: var(--accent-yellow);
+}
+
+/* --- inline feedback --------------------------------------------------- */
+
+.inline-error {
+  font-size: 12px;
+  line-height: 1.45;
+  color: #8C2F10;
+  background: #FDECE6;
+  border: 1px solid #F3C4B4;
+  border-radius: 8px;
+  padding: 7px 10px;
+  margin-bottom: 12px;
+}
+
+.inline-ok {
+  font-size: 12px;
+  color: var(--status-done);
+  background: var(--status-done-bg);
+  border-radius: 8px;
+  padding: 7px 10px;
+}

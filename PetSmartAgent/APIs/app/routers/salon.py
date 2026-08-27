@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
@@ -40,24 +40,101 @@ async def search_services(q: str, limit: int | None = None, user: CurrentUser = 
     )
 
 
-# asyncpg's timestamptz codec needs a real datetime, same as `date` needs a
-# real date — an ISO string won't bind even with an explicit ::timestamptz cast.
+def _as_utc(value: str) -> datetime:
+    """Parse an ISO datetime and pin it to UTC when it carries no offset.
+
+    asyncpg's timestamptz codec needs a real datetime, not an ISO string (an
+    explicit ::timestamptz cast doesn't help). It also binds a NAIVE datetime
+    in the server process's LOCAL timezone — so a model asking for
+    "2026-09-02T09:00:00" on a host at UTC+5:30 was silently querying
+    03:30-04:30 UTC and getting no rows back, while the same request written
+    "...T09:00:00+00:00" worked. That mismatch was invisible for as long as an
+    empty window just returned `[]`; the times in these results are all UTC,
+    so an offsetless one means UTC here too.
+    """
+    parsed = datetime.fromisoformat(value)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
 @router.get("/salon/availability")
 async def get_availability(
     from_date: str, to_date: str, groomer_id: str | None = None, user: CurrentUser = Depends(get_current_user)
 ):
-    return await db.fetch(
+    """Open grooming slots in a window, plus a plain-language `message`.
+
+    The shape is a dict in BOTH the found and not-found cases, deliberately.
+    An empty list is the single easiest thing for a planner to misread as
+    success — verified from a real run where four availability checks each
+    returned `[]` and the agent went on asking the household to pick a slot
+    for three rounds. Saying "nothing available, nearest opening is X" in
+    words is far harder to skip past, and hands over the alternative to offer
+    instead of a dead end.
+
+    Never varies its shape by outcome: `slot_id` (which
+    book_grooming_appointment needs) always lives under `slots`, so the
+    caller has one place to look rather than having to guess from whether
+    anything was found. Matches petshotel's availability route, which already
+    returns a dict.
+    """
+    start, end = _as_utc(from_date), _as_utc(to_date)
+    # groomer_name is joined in so a "which groomer?" question can offer real
+    # names. Without it the only groomer identifier on a slot is the raw
+    # groomer_id, and the planner offered the household a choice between two
+    # UUIDs.
+    slots = await db.fetch(
         """
-        SELECT * FROM salon.calendar_slots
-        WHERE status = 'available'
-          AND ($1::uuid IS NULL OR groomer_id = $1)
-          AND slot_start >= $2 AND slot_start <= $3
-        ORDER BY slot_start
+        SELECT cs.*, g.name AS groomer_name, g.store_location
+        FROM salon.calendar_slots cs
+        JOIN salon.groomers g ON g.groomer_id = cs.groomer_id
+        WHERE cs.status = 'available'
+          AND ($1::uuid IS NULL OR cs.groomer_id = $1)
+          AND cs.slot_start >= $2 AND cs.slot_start <= $3
+        ORDER BY cs.slot_start
         """,
         groomer_id,
-        datetime.fromisoformat(from_date),
-        datetime.fromisoformat(to_date),
+        start,
+        end,
     )
+
+    # Report the times actually queried, not the caller's raw strings — an
+    # offsetless input is normalized above, and echoing the original text
+    # would let this message contradict its own results.
+    window = f"{start.isoformat()} and {end.isoformat()}"
+
+    if slots:
+        return {
+            "slots": [dict(s) for s in slots],
+            "message": f"{len(slots)} open slot(s) between {window}.",
+        }
+
+    # Nothing in the window — look past it so "no" comes with a usable next
+    # step rather than leaving the planner to guess another range.
+    nearest = await db.fetchrow(
+        """
+        SELECT cs.*, g.name AS groomer_name, g.store_location
+        FROM salon.calendar_slots cs
+        JOIN salon.groomers g ON g.groomer_id = cs.groomer_id
+        WHERE cs.status = 'available'
+          AND ($1::uuid IS NULL OR cs.groomer_id = $1)
+          AND cs.slot_start > $2
+        ORDER BY cs.slot_start
+        LIMIT 1
+        """,
+        groomer_id,
+        end,
+    )
+    if nearest:
+        message = (
+            f"No open grooming slots between {window}. "
+            f"The nearest opening after that is {nearest['slot_start'].isoformat()}. "
+            "Offer that (or ask about another day) rather than asking which slot they want."
+        )
+    else:
+        message = (
+            f"No open grooming slots between {window}, and none at all after it. "
+            "Do not ask which slot they want — there are none to choose from."
+        )
+    return {"slots": [], "message": message, "nearest_available": dict(nearest) if nearest else None}
 
 
 class BookAppointment(BaseModel):

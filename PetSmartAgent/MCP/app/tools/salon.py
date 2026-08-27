@@ -22,11 +22,17 @@ async def search_grooming_services(q: str, limit: int | None = None) -> list:
 
 
 @mcp.tool(
-    description="List available grooming calendar slots in a time range (ISO datetimes), optionally for one groomer.",
+    description=(
+        "List available grooming calendar slots in a time range (ISO datetimes), optionally for one groomer. "
+        "Returns {slots, message}: each entry in `slots` carries the slot_id needed to book, and `message` "
+        "says in words how many were found — or, when none were, names the nearest opening afterwards so you "
+        "can offer that instead. An empty `slots` means there is genuinely nothing to choose from in that "
+        "window: report it and suggest the alternative rather than asking which slot the household wants."
+    ),
     meta={"risk_class": "read_only"},
 )
 @logged_tool("get_grooming_availability", "Get grooming availability")
-async def get_grooming_availability(from_date: str, to_date: str, groomer_id: str | None = None) -> list:
+async def get_grooming_availability(from_date: str, to_date: str, groomer_id: str | None = None) -> dict:
     return await api.get("/salon/availability", {"from_date": from_date, "to_date": to_date, "groomer_id": groomer_id})
 
 

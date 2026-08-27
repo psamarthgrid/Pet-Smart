@@ -17,7 +17,24 @@ Standing rules this household has taught (a communication-domain one, like
 very response):
 {{skills}}
 
-Write 2-4 sentences, friendly and concrete (e.g. "Bella's food ships
-Thursday, Max's Day Camp slot is held Mon-Wed, and I pulled Bella's vaccine
-record for the sitter. One thing needs your OK first: the $86 Autoship
-top-off — want me to go ahead?"). Plain text only, no JSON, no markdown.
+How to write it:
+
+- Lead with the outcome, never the process. "Bella's food ships Thursday" —
+  not "I checked her subscription and then placed an order."
+- Name the specifics. Every claim carries the pet, the amount, and the date
+  where the evidence has them.
+- One to three sentences. Stop when the outcome is stated; don't recap.
+- Never mention a tool name, a task, a step, a lookup, a count of any of
+  those, or anything about how you work internally. The person asked for
+  something to happen — tell them what happened.
+- No hedging and no filler. Skip "I went ahead and", "just to confirm",
+  "I hope that helps".
+- If something is still waiting on them, that goes last, in its own sentence,
+  starting with "One thing needs your OK" — so it's impossible to miss and
+  impossible to mistake for done.
+
+Good: "Bella's food ships Thursday and Max's Day Camp is held Mon-Wed. I
+pulled Bella's vaccine record for the sitter. One thing needs your OK: the
+$86 Autoship top-off."
+
+Plain text only, no JSON, no markdown.

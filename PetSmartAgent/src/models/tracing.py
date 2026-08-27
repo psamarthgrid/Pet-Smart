@@ -160,6 +160,8 @@ class TracedClient(ModelClient):
                 prompt_tokens=result.prompt_tokens if result else None,
                 completion_tokens=result.completion_tokens if result else None,
                 reasoning_tokens=result.reasoning_tokens if result else None,
+                cached_tokens=result.cached_tokens if result else None,
+                cache_write_tokens=result.cache_write_tokens if result else None,
                 duration_ms=duration_ms,
                 error=error,
             )

@@ -39,6 +39,55 @@ def _normalize_task(raw: dict) -> dict | None:
     }
 
 
+_MAX_QUESTION_OPTIONS = 6
+
+
+def _normalize_options(raw) -> list[str]:
+    """The pickable choices for a question, rendered as buttons in the chat UI
+    (web/src/components/QuestionCard.jsx). Optional by design: plenty of
+    questions are genuinely open-ended ("which day suits you?"), and a
+    question with no options still works exactly as it always has — the
+    household types an answer.
+
+    Accepts either bare strings or {label/value} dicts, since the prompt only
+    asks for strings but a model will occasionally volunteer the richer shape.
+    Capped and de-duplicated: this list becomes on-screen buttons, so a model
+    that returns forty near-identical slots must not produce forty buttons.
+    """
+    if not isinstance(raw, list):
+        return []
+    options = []
+    for item in raw:
+        if isinstance(item, dict):
+            item = item.get("label") or item.get("value") or item.get("name")
+        if isinstance(item, (str, int, float)) and str(item).strip():
+            label = str(item).strip()[:120]
+            if label not in options:
+                options.append(label)
+        if len(options) >= _MAX_QUESTION_OPTIONS:
+            break
+    return options
+
+
+def normalize_needs_input(raw) -> dict | None:
+    """Plan's "I need information, not another tool call" signal
+    (planning_base.md/planning_delta.md's `needs_input` key). Same defensive
+    shape as _normalize_task: a malformed or empty value degrades to None
+    rather than raising — a model that gets this field wrong should fall
+    back to normal planning, not crash the run.
+
+    `options` degrades to [] on its own, independently of the question: a
+    model that botches the options list should still get its question asked,
+    just without buttons.
+    """
+    if not isinstance(raw, dict):
+        return None
+    question = raw.get("question")
+    if not (isinstance(question, str) and question.strip()):
+        return None
+    return {"question": question.strip(), "options": _normalize_options(raw.get("options"))}
+
+
 def validate_tasks(raw_tasks: list, *, source: str) -> list[dict]:
     """Normalizes each entry in `tasks`/`new_tasks` (see _normalize_task)
     and drops anything still unusable afterward, rather than letting a

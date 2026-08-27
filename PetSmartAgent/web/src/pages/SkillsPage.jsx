@@ -17,9 +17,11 @@ function groupByDomain(skills) {
   return groups
 }
 
-export default function SkillsPage() {
+// `pets` comes in as a prop — App fetches the household's pets once and shares
+// them with the sidebar, the chat header and the Pets page. This page used to
+// fetch them a second time for its own pet dropdown.
+export default function SkillsPage({ pets = [] }) {
   const [skills, setSkills] = useState([])
-  const [pets, setPets] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -42,9 +44,8 @@ export default function SkillsPage() {
     try {
       setError('')
       setLoading(true)
-      const [skillsData, petsData] = await Promise.all([api.listSkills(), api.getHouseholdPets()])
+      const skillsData = await api.listSkills()
       setSkills(Array.isArray(skillsData) ? skillsData : [])
-      setPets(Array.isArray(petsData) ? petsData : [])
     } catch (err) {
       setError(err.message)
     } finally {

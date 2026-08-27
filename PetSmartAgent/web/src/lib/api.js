@@ -18,6 +18,26 @@ const headers = () => {
   }
 }
 
+// One fetch wrapper for the pet-profile block below. The older methods above
+// each hand-roll their own fetch and are left exactly as they were — this
+// exists because the Pets page needs two dozen near-identical calls, and
+// twenty-four copies of the same four lines is the thing worth avoiding, not
+// the four lines themselves.
+//
+// A 1:1 read (get_pet, get_pet_boarding_preferences, ...) legitimately answers
+// `null` when the row doesn't exist yet — db.fetchrow returns None and FastAPI
+// serializes that as JSON null, which is a real "nothing on file for this pet
+// yet" answer the caller has to handle, not an error.
+async function request(path, { method = 'GET', body } = {}) {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method,
+    headers: headers(),
+    ...(body !== undefined && { body: JSON.stringify(body) })
+  })
+  if (!res.ok) throw new Error(await res.text())
+  return res.json()
+}
+
 export const api = {
   async signup(email, password, name = '') {
     const res = await fetch(`${API_BASE}/auth/signup`, {
@@ -118,6 +138,116 @@ export const api = {
     })
     if (!res.ok) throw new Error(await res.text())
     return res.json()
+  },
+
+  // --- Pet profile — see APIs/app/routers/pets.py. Every route there takes
+  // Depends(require_pet), which confirms the pet belongs to the caller's own
+  // household in the same lookup that confirms it exists, so there is no
+  // household_id to pass here and no client-side ownership check to forget.
+  //
+  // All of this existed server-side well before the Pets page did; the UI
+  // simply had no way to reach it. Nothing below needed a new endpoint.
+  async getPet(petId) {
+    return request(`/pets/${petId}`)
+  },
+
+  async updatePet(petId, fields) {
+    // PATCH answers 400 on an empty body (listing the allowed fields), so
+    // callers send only what actually changed — see UpdatePetProfile's
+    // model_dump(exclude_unset=True) on the server.
+    return request(`/pets/${petId}`, { method: 'PATCH', body: fields })
+  },
+
+  async getPetAllergies(petId) {
+    return request(`/pets/${petId}/allergies`)
+  },
+
+  async addPetAllergy(petId, { allergen, source }) {
+    return request(`/pets/${petId}/allergies`, { method: 'POST', body: { allergen, source } })
+  },
+
+  async getPetMedicalConditions(petId) {
+    return request(`/pets/${petId}/medical-conditions`)
+  },
+
+  async addPetMedicalCondition(petId, { condition, source, notes }) {
+    return request(`/pets/${petId}/medical-conditions`, { method: 'POST', body: { condition, source, notes } })
+  },
+
+  async getPetMedications(petId) {
+    return request(`/pets/${petId}/medications`)
+  },
+
+  async addPetMedication(petId, { medication, dosage, frequency, source }) {
+    return request(`/pets/${petId}/medications`, { method: 'POST', body: { medication, dosage, frequency, source } })
+  },
+
+  async getPetBehavioralFlags(petId) {
+    return request(`/pets/${petId}/behavioral-flags`)
+  },
+
+  async addPetBehavioralFlag(petId, { flag_text, severity, source }) {
+    return request(`/pets/${petId}/behavioral-flags`, { method: 'POST', body: { flag_text, severity, source } })
+  },
+
+  // Read-only by design — this is a cache of the vet partner's own records
+  // (single-use, read-only in the service map), not something the household
+  // edits. There is deliberately no write wrapper here to pair with it.
+  async getPetHealthRecords(petId) {
+    return request(`/pets/${petId}/health-records`)
+  },
+
+  async getPetBoardingPreferences(petId) {
+    return request(`/pets/${petId}/boarding-preferences`)
+  },
+
+  async updatePetBoardingPreferences(petId, fields) {
+    return request(`/pets/${petId}/boarding-preferences`, { method: 'PATCH', body: fields })
+  },
+
+  async getPetGroomingPreferences(petId) {
+    return request(`/pets/${petId}/grooming-preferences`)
+  },
+
+  async updatePetGroomingPreferences(petId, fields) {
+    return request(`/pets/${petId}/grooming-preferences`, { method: 'PATCH', body: fields })
+  },
+
+  async getPetSubscriptions(petId) {
+    return request(`/pets/${petId}/subscriptions`)
+  },
+
+  async pausePetSubscription(petId, subscriptionId) {
+    return request(`/pets/${petId}/subscriptions/${subscriptionId}/pause`, { method: 'POST' })
+  },
+
+  async expeditePetSubscription(petId, subscriptionId) {
+    return request(`/pets/${petId}/subscriptions/${subscriptionId}/expedite`, { method: 'POST' })
+  },
+
+  async updatePetDietaryPreference(petId, { pref_type, pref_value }) {
+    return request(`/pets/${petId}/dietary-preference`, { method: 'PATCH', body: { pref_type, pref_value } })
+  },
+
+  async getPetAttributes(petId, category) {
+    const qs = category ? `?category=${encodeURIComponent(category)}` : ''
+    return request(`/pets/${petId}/attributes${qs}`)
+  },
+
+  async setPetAttribute(petId, { category, key, value }) {
+    return request(`/pets/${petId}/attributes`, { method: 'POST', body: { category, key, value } })
+  },
+
+  async getPetGroomingAppointments(petId) {
+    return request(`/pets/${petId}/grooming-appointments`)
+  },
+
+  async getPetBoardingReservations(petId) {
+    return request(`/pets/${petId}/boarding-reservations`)
+  },
+
+  async getPetBookingHistory(petId) {
+    return request(`/pets/${petId}/booking-history`)
   },
 
   // --- Policy — see APIs/app/routers/gateway_admin.py. Every write here is

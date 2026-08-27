@@ -21,6 +21,12 @@ class Completion:
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     reasoning_tokens: int | None = None
+    # How many of prompt_tokens were served from the provider's prompt
+    # cache, and how many were newly written to it — see models/tracing.py
+    # and loop/plan.py's growing-conversation design for why this matters:
+    # it's what makes the cache benefit measurable rather than assumed.
+    cached_tokens: int | None = None
+    cache_write_tokens: int | None = None
 
 
 class ModelClient(ABC):

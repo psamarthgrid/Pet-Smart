@@ -2,21 +2,18 @@
 import json
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status, Query
 from app import auth, ws_manager, db
-from app.errors import ApiError
+from app.routers.agent_runs import _get_run_json
 
 router = APIRouter()
 
-
-async def _get_run_json_for_ws(run_id: str, user: auth.CurrentUser) -> dict:
-    """Helper for WebSocket to fetch current run state (same as agent_runs._get_run_json)."""
-    run = await db.fetchrow("SELECT * FROM agent.runs WHERE run_id = $1", run_id)
-    if not run:
-        raise ApiError(404, "Run not found")
-    if run["household_id"] is not None and str(run["household_id"]) != user.household_id:
-        raise ApiError(403, "Not authorized for this run")
-    tasks = await db.fetch("SELECT * FROM agent.tasks WHERE run_id = $1 ORDER BY sequence, created_at", run_id)
-    approvals = await db.fetch("SELECT * FROM agent.approvals WHERE run_id = $1 ORDER BY requested_at", run_id)
-    return dict(run) | {"tasks": [dict(t) for t in tasks], "approvals": [dict(a) for a in approvals]}
+# The initial state this endpoint sends deliberately reuses agent_runs'
+# _get_run_json — the very same builder notify_run broadcasts on every
+# mutation — rather than keeping a second copy of the query here. There used
+# to be a local `_get_run_json_for_ws` whose docstring claimed it was "the
+# same as agent_runs._get_run_json"; it had since drifted, missing
+# `questions` (so a clarifying question never appeared until some later
+# mutation happened to trigger a notify) and then `messages`. One builder
+# means the payload on connect can't disagree with the payload on update.
 
 
 @router.websocket("/ws/runs/{run_id}")
@@ -45,7 +42,7 @@ async def websocket_run_updates(
         return
 
     try:
-        run_json = await _get_run_json_for_ws(run_id, user)
+        run_json = await _get_run_json(run_id, user)
     except Exception:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return

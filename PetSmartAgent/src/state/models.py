@@ -53,6 +53,35 @@ class ApprovalState:
 
 
 @dataclass
+class QuestionState:
+    """The other pause primitive, alongside ApprovalState. An approval is
+    about permission (a threshold needs a human's OK); a question is about
+    information the model doesn't have and can't get from any tool — see
+    MemorySetup/alembic/versions/d3f8a91c6b52_agent_questions.py. task_id is
+    nullable and unwired for now: a question comes out of Plan reasoning
+    about the whole run, not out of one specific task failing."""
+
+    question_id: str
+    run_id: str
+    question_text: str
+    task_id: str | None = None
+    status: str = "pending"  # pending | answered
+    # Pickable choices, rendered as buttons in the chat UI. Empty is normal:
+    # an open-ended question has none and is answered by typing, which stays
+    # true even when options ARE offered — they're a shortcut, never the only
+    # way to reply.
+    options: list = field(default_factory=list)
+    answer_text: str | None = None
+    requested_at: str | None = None
+    resolved_at: str | None = None
+    resolved_by: str | None = None
+
+    @classmethod
+    def from_row(cls, row: dict) -> QuestionState:
+        return cls(**{k: v for k, v in row.items() if k in cls.__dataclass_fields__})
+
+
+@dataclass
 class RunState:
     """The inner loop's live state for one request. Every method that
     mutates this object also writes the change through `_store` immediately
@@ -69,7 +98,7 @@ class RunState:
     goal: str
     trigger_type: str = "chat"
     trigger_source: str | None = None
-    status: str = "running"  # running | awaiting_approval | completed | failed | cancelled
+    status: str = "running"  # running | awaiting_approval | awaiting_input | completed | failed | cancelled
     context: dict = field(default_factory=dict)
     final_response: str | None = None
     created_at: str | None = None
@@ -77,6 +106,7 @@ class RunState:
     completed_at: str | None = None
     tasks: list[TaskState] = field(default_factory=list)
     approvals: list[ApprovalState] = field(default_factory=list)
+    questions: list[QuestionState] = field(default_factory=list)
 
     _store: StateStore | None = field(default=None, repr=False, compare=False)
 
@@ -106,7 +136,13 @@ class RunState:
     def _from_row(cls, row: dict, store: StateStore) -> RunState:
         tasks = [TaskState.from_row(t) for t in row.pop("tasks", [])]
         approvals = [ApprovalState.from_row(a) for a in row.pop("approvals", [])]
-        instance = cls(**{k: v for k, v in row.items() if k in cls.__dataclass_fields__}, tasks=tasks, approvals=approvals)
+        questions = [QuestionState.from_row(q) for q in row.pop("questions", [])]
+        instance = cls(
+            **{k: v for k, v in row.items() if k in cls.__dataclass_fields__},
+            tasks=tasks,
+            approvals=approvals,
+            questions=questions,
+        )
         instance._store = store
         return instance
 
@@ -163,6 +199,39 @@ class RunState:
         await self.set_status("awaiting_approval")
         return approval
 
+    async def request_input(self, question_text: str, options: list | None = None) -> QuestionState:
+        """The information-shaped pause, alongside request_approval's
+        permission-shaped one. No task_id and no task-status flip here —
+        unlike an approval, a question isn't blocking one specific task's
+        result, it's blocking the run's own next Plan pass (see
+        loop/orchestrator.py's _loop_body).
+
+        `options` are pickable shortcuts for the household, not a constraint:
+        a typed reply is still just a follow-up message and still resolves the
+        question, exactly as it did before options existed."""
+        row = await self._store.create_question(
+            self.run_id, question_text=question_text, options=options or []
+        )
+        question = QuestionState.from_row(row)
+        self.questions.append(question)
+        await self.set_status("awaiting_input")
+        return question
+
+    async def answer_question(self, question_id: str, answer_text: str) -> QuestionState:
+        """Bookkeeping only — mirrors update_task, not set_status. Resolving
+        a question doesn't by itself resume the run; the caller
+        (loop/orchestrator.py's continue_run) decides that separately, the
+        same separation approvals already have between resolve_approval and
+        resume()."""
+        row = await self._store.resolve_question(question_id, answer_text=answer_text)
+        answered = QuestionState.from_row(row)
+        for i, q in enumerate(self.questions):
+            if q.question_id == question_id:
+                self.questions[i] = answered
+                break
+        await self._store.notify_run(self.run_id)
+        return answered
+
     async def set_context(self, context: dict) -> None:
         row = await self._store.update_run(self.run_id, context=context)
         self.context = row["context"]
@@ -209,3 +278,7 @@ class RunState:
     @property
     def pending_approvals(self) -> list[ApprovalState]:
         return [a for a in self.approvals if a.status == "pending"]
+
+    @property
+    def pending_questions(self) -> list[QuestionState]:
+        return [q for q in self.questions if q.status == "pending"]

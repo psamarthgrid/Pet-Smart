@@ -1,0 +1,66 @@
+/* Palette lifted verbatim from the requirement document's product mock —
+   "What the pet parent actually sees" (section #ch13b of
+   Documents/Pet-Smart/Pet Family Magazine.html). Every hex below appears in
+   that mock's markup; none of them are approximations, so a side-by-side
+   comparison is a real check rather than a judgment call.
+
+   The nine --color-* names in the first block are the ones the pre-existing
+   page stylesheets (Policy, Audit, Skills, Login) already reference. They are
+   deliberately KEPT and re-pointed at the mock's values rather than renamed:
+   that restyles those four pages to the new palette without touching a single
+   line of their CSS. The mock-specific tokens below them are additive. */
+
+:root {
+  /* --- the nine legacy names, re-pointed ------------------------------- */
+  --color-bg: #F6F3EE;        /* app canvas / chat column */
+  --color-surface: #ffffff;   /* bubbles, cards, right rail */
+  --color-border: #ECE5D9;    /* structural rules */
+  --color-text: #1A1A1A;
+  --color-text-muted: #8A857E;
+  --color-accent: #FF8700;    /* icons, links, active affordances */
+  --color-darkest: #1A1A1A;
+  --color-brown: #B5651A;     /* text on cream fills */
+  --color-cream: #FFF3DC;     /* active nav, chips, approval card */
+
+  /* --- structure ------------------------------------------------------- */
+  --sidebar-bg: #FBF8F2;
+  --sidebar-width: 234px;
+  --rail-width: 300px;
+
+  --border-card: #EEE9E0;     /* bubble + card outlines */
+  --border-row: #F1ECE3;      /* list-row separators */
+  --border-input: #EAE5DC;    /* composer pill */
+  --border-cream: #F0D9B0;    /* outline on cream fills */
+
+  /* --- accents --------------------------------------------------------- */
+  --accent-yellow: #FFB800;   /* buttons, send, bubble left-border */
+  --accent-orange: #FF8700;
+  --accent-orange-deep: #F7931D;
+  --accent-deep: #B5651A;
+
+  --text-body: #2A2A2A;
+  --text-faint: #B4AEA4;
+
+  /* --- status ---------------------------------------------------------- */
+  --status-done: #5C7A4B;     /* the mock's green check */
+  --status-done-bg: #E7EEE0;
+  --status-fail: #C0491B;
+
+  /* --- pet avatar tints (cycled by index) ------------------------------ */
+  --pet-1-bg: #FFE9C2;  --pet-1-fg: #B5651A;
+  --pet-2-bg: #FFE0D3;  --pet-2-fg: #C0491B;
+  --pet-3-bg: #E7EEE0;  --pet-3-fg: #5C7A4B;
+
+  /* --- bubbles --------------------------------------------------------- */
+  --bubble-user-bg: #000000;
+  --bubble-user-fg: #ffffff;
+  --bubble-user-radius: 16px 16px 4px 16px;
+  --bubble-user-max: 560px;
+  --bubble-agent-radius: 16px 16px 16px 4px;
+  --bubble-agent-max: 620px;
+}
+
+body {
+  background-color: var(--color-bg);
+  color: var(--color-text);
+}

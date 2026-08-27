@@ -67,15 +67,6 @@ class ModelConfig:
         env_key = raw.get(f"{key}_env")
         return os.getenv(env_key) if env_key else None
 
-    @property
-    def sandbox_enabled(self) -> bool:
-        env_key = self._raw["sandbox"]["enabled_env"]
-        return bool(os.getenv(env_key))
-
-    @property
-    def sandbox_provider(self) -> str:
-        return self._raw["sandbox"]["provider"]
-
 
 def api_base_url() -> str:
     return os.getenv("API_BASE_URL", "http://localhost:4000")
@@ -99,6 +90,22 @@ def mcp_api_base_url() -> str:
 
 def ollama_base_url() -> str:
     return os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+
+
+def sandbox_db_readonly_dsn() -> str | None:
+    """DSN for the sandbox fallback's query_db action (src/sandbox/executor.py)
+    — a dedicated read-only Postgres role (see MemorySetup/alembic/versions/
+    ac3dbabb0e93_sandbox_readonly_role.py), never the main PGUSER/PGPASSWORD.
+    Returns None if either half of the read-only credential isn't set, which
+    executor.py treats as "query_db unavailable" rather than a crash."""
+    user = os.getenv("SANDBOX_DB_RO_USER")
+    password = os.getenv("SANDBOX_DB_RO_PASSWORD")
+    if not user or not password:
+        return None
+    host = os.getenv("PGHOST", "localhost")
+    port = os.getenv("PGPORT", "5442")
+    database = os.getenv("PGDATABASE", "pet_family_memory")
+    return f"postgresql://{user}:{password}@{host}:{port}/{database}"
 
 
 def mcp_server_command() -> tuple[str, str]:

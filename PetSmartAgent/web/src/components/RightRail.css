@@ -1,0 +1,155 @@
+/* Mock geometry (#ch13b right rail): 300px, white ground, 12px uppercase
+   headings, 32px tinted icon squares, 38x23 pill toggle. */
+
+.right-rail {
+  width: var(--rail-width);
+  flex-shrink: 0;
+  background: var(--color-surface);
+  border-left: 1px solid var(--color-border);
+  padding: 22px 20px;
+  overflow-y: auto;
+}
+
+.rail-heading {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+  margin-bottom: 14px;
+}
+
+.rail-heading.spaced {
+  margin-top: 24px;
+}
+
+.rail-empty {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--color-text-muted);
+}
+
+.rail-error {
+  font-size: 12px;
+  line-height: 1.45;
+  color: #8C2F10;
+  background: #FDECE6;
+  border: 1px solid #F3C4B4;
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+}
+
+.rail-skill {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--border-row);
+}
+
+.rail-skill:last-of-type {
+  border-bottom: none;
+}
+
+.rail-skill-icon {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: 9px;
+  background: var(--color-cream);
+  color: var(--accent-deep);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.rail-skill-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--color-text);
+}
+
+.rail-toggle {
+  width: 38px;
+  height: 23px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 12px;
+  background: #DAD4CA;
+  position: relative;
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.18s;
+}
+
+.rail-toggle.on {
+  background: var(--accent-orange);
+}
+
+.rail-toggle-knob {
+  position: absolute;
+  top: 2.5px;
+  left: 2.5px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.18s;
+}
+
+.rail-toggle.on .rail-toggle-knob {
+  transform: translateX(15px);
+}
+
+.rail-link {
+  border: none;
+  background: none;
+  padding: 12px 0 0;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent-deep);
+  cursor: pointer;
+}
+
+.rail-link:hover {
+  text-decoration: underline;
+}
+
+.rail-workflow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  border: 1px solid var(--border-card);
+  border-radius: 12px;
+  background: var(--color-surface);
+  font-family: inherit;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s;
+}
+
+.rail-workflow:hover {
+  border-color: var(--accent-yellow);
+}
+
+.rail-workflow-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--color-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* .rail-badge lives in src/page.css — shared with the Workflows page. */

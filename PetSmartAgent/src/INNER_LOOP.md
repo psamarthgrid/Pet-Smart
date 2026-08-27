@@ -36,16 +36,24 @@ Ollama (`qwen3:8b` for fast routing, `qwen3:14b` for planning/observation —
 to OpenAI or Anthropic is a one-line edit to `models.yaml` — the adapters
 for both already exist in `models/`, just unused until a tier names them.
 
-**Sandbox fallback.** Per your instruction, this uses the real `SandboxAgent`
-class from OpenAI's Agents SDK (`openai-agents` package) with its Docker
-sandbox provider, rather than a hand-rolled code-execution path. It needs
-`SANDBOX_OPENAI_API_KEY` to actually run — without it, the sandbox reports
-itself unavailable and the one task that needed it is marked `failed` with
-a clear reason, rather than the whole run crashing. **This integration is
-verified against the real installed package's imports/signatures, but has
-not been exercised end-to-end** — there's no OpenAI key in this environment
-to test the full round trip. Treat it as a solid first pass, not
-battle-tested, until someone runs it with a real key.
+**Sandbox fallback.** A small local ReAct-style loop (`src/sandbox/executor.py`)
+instead of the OpenAI Agents SDK's `SandboxAgent` (dropped — it added an
+OpenAI-owned sandbox product/billing surface on top of a model call that was
+already OpenAI). The model call still uses OpenAI (config/models.yaml's
+`sandbox_fallback` task, via the same ModelClient/ModelRouter every other
+stage uses — just `OPENAI_API_KEY`, no separate sandbox key), but execution
+is local: a Docker container for shell commands, and a direct connection
+using a dedicated read-only Postgres role for a `query_db` action (data
+analysis). The container never sees database credentials — `query_db` is
+handled host-side by `executor.py` itself, using the read-only role created
+by `MemorySetup/alembic/versions/ac3dbabb0e93_sandbox_readonly_role.py` as
+the real enforcement boundary. Needs `OPENAI_API_KEY`, a running local
+Docker daemon, and (for `query_db`) `SANDBOX_DB_RO_USER`/
+`SANDBOX_DB_RO_PASSWORD` — missing any of these makes the sandbox report
+itself unavailable and the one task that needed it is marked `failed` with a
+clear reason, rather than the whole run crashing. **Not yet exercised
+end-to-end** — verify once Docker and the read-only DB role are both
+actually available.
 
 ---
 

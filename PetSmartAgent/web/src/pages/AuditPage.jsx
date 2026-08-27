@@ -10,7 +10,8 @@ function buildTimeline(trace) {
   const entries = [
     ...(trace.llm_calls || []).map((c) => ({ kind: 'llm', at: c.created_at, data: c })),
     ...(trace.tasks || []).map((t) => ({ kind: 'task', at: t.created_at, data: t })),
-    ...(trace.approvals || []).map((a) => ({ kind: 'approval', at: a.requested_at, data: a }))
+    ...(trace.approvals || []).map((a) => ({ kind: 'approval', at: a.requested_at, data: a })),
+    ...(trace.questions || []).map((q) => ({ kind: 'question', at: q.requested_at, data: q }))
   ]
   return entries.sort((a, b) => new Date(a.at) - new Date(b.at))
 }
@@ -59,6 +60,19 @@ function TimingHeader({ timing }) {
         <span className="timing-label">Slowest call</span>
         <span className="timing-value">{ms(timing.slowest_call_ms)}</span>
       </div>
+      {/* Only shown once there's something to report — a run with no prompt
+          tokens yet (still loading) shouldn't claim a 0% cache rate. Proof
+          that loop/plan.py's growing-conversation design is actually
+          landing on this run, not just a claim that it should be. */}
+      {timing.prompt_tokens > 0 && (
+        <div className="timing-cell">
+          <span className="timing-label">Prompt cache</span>
+          <span className="timing-value">
+            {timing.cache_hit_pct}%
+            <span className="timing-pct"> {timing.cached_tokens}/{timing.prompt_tokens}</span>
+          </span>
+        </div>
+      )}
       {/* Only shown when non-zero — a clean run shouldn't carry two empty
           red boxes, but a broken one should be impossible to miss. */}
       {timing.failed_parses > 0 && (
@@ -95,6 +109,7 @@ function LlmCard({ call }) {
           <span className="tag">
             {call.prompt_tokens} in / {call.completion_tokens} out
             {call.reasoning_tokens ? ` (${call.reasoning_tokens} reasoning)` : ''}
+            {call.cached_tokens > 0 ? ` · ${call.cached_tokens} cached` : ''}
           </span>
         )}
         {/* A JSON parse failure is the most common real bug in this loop.
@@ -178,6 +193,23 @@ function ApprovalCard({ approval }) {
         <span className="entry-time">{fmtTime(approval.requested_at)}</span>
       </div>
       <p className="entry-desc">{approval.reason}</p>
+    </div>
+  )
+}
+
+// The other pause, alongside ApprovalCard — same card shape, since the
+// audit page's point is seeing every pause in one interleaved timeline
+// regardless of which kind it is. See agent.questions.
+function QuestionCard({ question }) {
+  return (
+    <div className="entry approval-entry">
+      <div className="entry-head">
+        <span className={`status-badge ${question.status}`}>{question.status}</span>
+        <span className="entry-title">question</span>
+        <span className="entry-time">{fmtTime(question.requested_at)}</span>
+      </div>
+      <p className="entry-desc">{question.question_text}</p>
+      {question.answer_text && <p className="entry-desc">→ {question.answer_text}</p>}
     </div>
   )
 }
@@ -303,6 +335,7 @@ export default function AuditPage() {
                   if (entry.kind === 'llm') return <LlmCard key={`l${i}`} call={entry.data} />
                   if (entry.kind === 'task')
                     return <TaskCard key={`t${i}`} task={entry.data} skillNames={skillNames} />
+                  if (entry.kind === 'question') return <QuestionCard key={`q${i}`} question={entry.data} />
                   return <ApprovalCard key={`a${i}`} approval={entry.data} />
                 })}
               </div>

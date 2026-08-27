@@ -125,3 +125,23 @@ class StateStore:
         Pet Family Docs/outer-loop/gateway/00 - The Policy Engine and Human
         Approval.md."""
         return await self._request("POST", f"/gateway/pending-actions/{pending_action_id}/resolve", json={"status": status})
+
+    async def create_message(self, run_id: str, *, role: str, content: str) -> dict:
+        """Record one conversational turn (see the be71c4d9f2a0 migration).
+        Only the loop's own follow-up turns need this explicitly — the goal and
+        each final response are recorded by the create-run and update-run
+        routes, which every entry point already goes through."""
+        return await self._request("POST", f"/agent/runs/{run_id}/messages", json={"role": role, "content": content})
+
+    async def create_question(self, run_id: str, *, question_text, options=None) -> dict:
+        return await self._request(
+            "POST",
+            f"/agent/runs/{run_id}/questions",
+            json={"question_text": question_text, "options": options or []},
+        )
+
+    async def resolve_question(self, question_id: str, *, answer_text) -> dict:
+        """Bookkeeping only, same shape as resolve_approval — there is no
+        gateway-side counterpart to resolve here, since a question never
+        gated a mutation in the first place."""
+        return await self._request("PATCH", f"/agent/questions/{question_id}", json={"answer_text": answer_text})

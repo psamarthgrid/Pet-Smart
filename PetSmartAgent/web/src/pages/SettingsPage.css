@@ -1,0 +1,61 @@
+.settings-shell {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.settings-tabs {
+  flex-shrink: 0;
+  display: flex;
+  gap: 4px;
+  padding: 16px 36px 0;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-bg);
+}
+
+.settings-tab {
+  border: none;
+  background: none;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  padding: 10px 16px;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s;
+}
+
+.settings-tab:hover {
+  color: var(--accent-deep);
+}
+
+.settings-tab.active {
+  color: var(--accent-deep);
+  border-bottom-color: var(--accent-yellow);
+}
+
+/* PolicyPage and AuditPage bring their own .policy-page / .audit-page
+   scrolling containers; this just gives them room to do it in. */
+.settings-shell > *:not(.settings-tabs) {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.settings-account {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+  max-width: 520px;
+}
+
+.settings-logout {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}

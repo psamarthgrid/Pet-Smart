@@ -117,6 +117,7 @@
 .audit-page .run-status.status-failed { color: #b3261e; }
 .audit-page .run-status.status-running { color: var(--color-accent); }
 .audit-page .run-status.status-awaiting_approval { color: var(--color-accent); }
+.audit-page .run-status.status-awaiting_input { color: var(--color-accent); }
 
 /* --- main pane -------------------------------------------------------- */
 

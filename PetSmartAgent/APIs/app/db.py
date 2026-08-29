@@ -46,18 +46,31 @@ async def _init_connection(conn: asyncpg.Connection) -> None:
         )
 
 
+def _connection_kwargs() -> dict:
+    return {
+        "host": os.getenv("PGHOST", "localhost"),
+        "port": int(os.getenv("PGPORT", "5442")),
+        "user": os.getenv("PGUSER", "petfamily"),
+        "password": os.getenv("PGPASSWORD", "petfamily_dev_password"),
+        "database": os.getenv("PGDATABASE", "pet_family_memory"),
+    }
+
+
 async def connect() -> None:
     global pool
-    pool = await asyncpg.create_pool(
-        host=os.getenv("PGHOST", "localhost"),
-        port=int(os.getenv("PGPORT", "5442")),
-        user=os.getenv("PGUSER", "petfamily"),
-        password=os.getenv("PGPASSWORD", "petfamily_dev_password"),
-        database=os.getenv("PGDATABASE", "pet_family_memory"),
-        min_size=1,
-        max_size=10,
-        init=_init_connection,
-    )
+    pool = await asyncpg.create_pool(**_connection_kwargs(), min_size=1, max_size=10, init=_init_connection)
+
+
+async def dedicated_connection() -> asyncpg.Connection:
+    """A connection OUTSIDE the pool, for a caller that needs to hold one
+    open indefinitely — currently just ws_manager's LISTEN.
+
+    Not a pooled acquire: a LISTEN connection is held for the whole life of
+    the process, and parking one of only ten pooled connections there
+    permanently would quietly shrink the pool every request shares."""
+    conn = await asyncpg.connect(**_connection_kwargs())
+    await _init_connection(conn)
+    return conn
 
 
 async def disconnect() -> None:

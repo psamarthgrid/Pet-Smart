@@ -1,6 +1,8 @@
-# The APIs service. ONE image, run as TWO containers with different commands
-# — `api` serves app.main:app (every route, including auth.router) and
-# `api-agent` serves app.main:agent_app (the same routers minus auth.router).
+# The APIs service. ONE image, run as THREE containers with different
+# commands:
+#   api        -> app.main:agent_app  (everything except auth.router)
+#   api-agent  -> app.main:agent_app  (same app, reachable by the agent)
+#   auth       -> app.main:auth_app   (ONLY /auth/*, on its own network)
 #
 # One image on purpose: app/main.py builds both apps off one shared
 # _ROUTERS_EXCEPT_AUTH tuple specifically so the two listeners can never drift
@@ -19,12 +21,12 @@ COPY APIs/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY APIs/app ./app
-COPY APIs/run.py APIs/run_agent.py ./
+COPY APIs/run.py APIs/run_agent.py APIs/run_auth.py ./
 
 RUN python -m compileall -q /app/app || true
 ENV PYTHONDONTWRITEBYTECODE=1
 
-# Overridden per service in docker-compose.yml: run.py for the human-facing
-# listener, run_agent.py for the agent-facing one.
+# Overridden per service in docker-compose.yml: run.py, run_agent.py or
+# run_auth.py.
 ENTRYPOINT ["python"]
 CMD ["run.py"]

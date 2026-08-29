@@ -5,6 +5,13 @@
 // browser is outside the compose network and cannot resolve `api`.
 const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:4000'
 
+// Login and signup live on their OWN listener, on its own network, so the
+// agent has no host it can address that answers /auth/login at all — see
+// APIs/app/main.py's auth_app and the network layout in docker-compose.yml.
+// Defaults to API_BASE so the non-compose dev flow (one process serving
+// app.main:app, which still mounts auth.router) keeps working unchanged.
+const AUTH_BASE = import.meta.env.VITE_AUTH_BASE || API_BASE
+
 export const getToken = () => localStorage.getItem('token')
 export const setToken = (token) => localStorage.setItem('token', token)
 export const clearToken = () => localStorage.removeItem('token')
@@ -45,7 +52,7 @@ async function request(path, { method = 'GET', body } = {}) {
 
 export const api = {
   async signup(email, password, name = '') {
-    const res = await fetch(`${API_BASE}/auth/signup`, {
+    const res = await fetch(`${AUTH_BASE}/auth/signup`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password, contact_name: name })
@@ -55,7 +62,7 @@ export const api = {
   },
 
   async login(email, password) {
-    const res = await fetch(`${API_BASE}/auth/login`, {
+    const res = await fetch(`${AUTH_BASE}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password })

@@ -10,6 +10,25 @@
 #
 # ## The network split is the security boundary
 #
+# Three networks, and the shape is forced by push dispatch:
+#
+#   edge     web, api, auth            published; what the browser reaches
+#   core     api, api-agent, agent, db the agent's world
+#   authdb   auth, db                  so auth can read users without core
+#
+# `auth` is the only listener serving /auth/login, and it is NOT on `core`.
+# That is the whole point. Excluding auth.router from the agent-facing app was
+# necessary but NOT sufficient on its own: APIs pushes turns to the agent over
+# HTTP, which forces them onto a shared network, and Docker networks are
+# bidirectional — so an agent pointed at :4001 could still address the
+# human-facing listener by name. Measured from inside the agent container
+# before this split: POST /auth/login was 404 on :4001 and 200 on :4000.
+#
+# With auth on its own process and its own network there is no host the agent
+# can address that answers /auth/login at all. `mint_agent_token`'s docstring
+# calls the network boundary and the actor="agent" claim deliberately
+# redundant layers; this is what finally makes the first one true.
+#
 # `agent` sits on `internal` only. It has no published port, so nothing
 # outside the compose network can drive it, and APIs reaches it by service
 # name. `web` sits on `edge` only and talks to `api` through the browser (the
@@ -21,15 +40,11 @@
 # tool calls go through. `api` (:4000) additionally serves POST /auth/login
 # for the frontend.
 #
-# KNOWN GAP, recorded rather than implied: `agent` still points API_BASE_URL
-# at `api:4000`, the listener that HAS auth.router, so a credential reaching
-# the agent's context could still be used to log in and mint a human-actor
-# token. Pointing it at api-agent:4001 closes that structurally — the route
-# would not exist — but cannot be done until ws_manager is cross-process:
-# ws_manager._connections is a per-process dict and the browser connects to
-# :4000, so notifies arriving at :4001 would land in a process with an empty
-# registry and live WebSocket updates would die silently. That work is the
-# next phase; do not repoint this without it.
+# None of this would work without ws_manager fanning out over Postgres
+# LISTEN/NOTIFY. The agent's notifies land on api-agent while the browser's
+# socket lives in the `api` process; before that change they would have
+# reached a process with an empty registry, and live WebSocket updates would
+# have died silently while everything still appeared to work.
 
 name: pet-family
 
@@ -58,7 +73,7 @@ services:
       # very first `up` on a clean volume marks db unhealthy and every
       # dependent service refuses to start.
       start_period: 120s
-    networks: [internal]
+    networks: [core, authdb]
 
   # Runs once and exits. A fresh volume gets sql/001-012 from postgres's own
   # init hook, which is only the Alembic baseline — everything after it
@@ -83,17 +98,21 @@ services:
     depends_on:
       db: {condition: service_healthy}
     restart: on-failure
-    networks: [internal]
+    networks: [core]
 
+  # The browser's data + WebSocket listener. Serves agent_app — every route
+  # EXCEPT auth.router. Login goes to `auth` below, on a different port.
   api:
     build:
       context: ./PetSmartAgent
       dockerfile: Dockerfile.api
-    command: ["run.py"]
+    command: ["run_agent.py"]
     restart: unless-stopped
     environment: &api_env
       API_PORT: "4000"
-      AGENT_API_PORT: "4001"
+      # `api` runs run_agent.py, so this is the port it actually binds.
+      AGENT_API_PORT: "4000"
+      AUTH_API_PORT: "4009"
       PGHOST: db
       PGPORT: "5432"
       PGUSER: ${POSTGRES_USER:-petfamily}
@@ -117,15 +136,20 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
-    networks: [internal, edge]
+    networks: [core, edge]
 
+  # What the agent and its MCP tool calls talk to. Same app as `api`; a
+  # separate container purely so the agent has a name to address that is not
+  # the browser's listener.
   api-agent:
     build:
       context: ./PetSmartAgent
       dockerfile: Dockerfile.api
     command: ["run_agent.py"]
     restart: unless-stopped
-    environment: *api_env
+    environment:
+      <<: *api_env
+      AGENT_API_PORT: "4001"
     # No published port: this listener exists for MCP's tool calls, which come
     # from inside the compose network. Publishing it would put the
     # agent-facing surface on the host for no reason.
@@ -138,7 +162,31 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
-    networks: [internal]
+    networks: [core]
+
+  # The ONLY listener serving /auth/*. Deliberately not on `core`: that is
+  # what makes the agent unable to reach a login route at all, rather than
+  # merely configured not to. See this file's header.
+  auth:
+    build:
+      context: ./PetSmartAgent
+      dockerfile: Dockerfile.api
+    command: ["run_auth.py"]
+    restart: unless-stopped
+    environment:
+      <<: *api_env
+      AUTH_API_PORT: "4009"
+    ports:
+      - "4009:4009"
+    depends_on:
+      db: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://localhost:4009/health')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [edge, authdb]
 
   agent:
     build:
@@ -149,8 +197,9 @@ services:
       AGENT_SERVICE_PORT: "4002"
       AGENT_DISPATCH_KEY: ${AGENT_DISPATCH_KEY:?set AGENT_DISPATCH_KEY in .env}
       AGENT_MAX_CONCURRENT_TURNS: ${AGENT_MAX_CONCURRENT_TURNS:-8}
-      # See the KNOWN GAP note in this file's header before changing this.
-      API_BASE_URL: http://api:4000
+      # Both point at the listener WITHOUT auth.router. See this file's
+      # header — the agent must have no route to POST /auth/login.
+      API_BASE_URL: http://api-agent:4001
       MCP_API_BASE_URL: http://api-agent:4001
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
@@ -185,15 +234,16 @@ services:
     security_opt:
       - no-new-privileges:true
     mem_limit: ${AGENT_MEM_LIMIT:-2g}
-    networks: [internal]
+    networks: [core]
 
   web:
     build:
       context: ./PetSmartAgent
       dockerfile: Dockerfile.web
       args:
-        # The origin the BROWSER uses. Not a compose service name.
+        # Origins the BROWSER uses. Not compose service names.
         VITE_API_BASE: ${VITE_API_BASE:-http://localhost:4000}
+        VITE_AUTH_BASE: ${VITE_AUTH_BASE:-http://localhost:4009}
     restart: unless-stopped
     ports:
       - "3000:3000"
@@ -202,9 +252,13 @@ services:
     networks: [edge]
 
 networks:
-  internal:
-    internal: false  # `agent` needs egress for OpenAI/Anthropic/Ollama.
+  # `agent` lives here and needs egress for OpenAI/Anthropic/Ollama, so this
+  # cannot be an internal-only network.
+  core:
   edge:
+  # Only `auth` and `db`. Keeps auth off `core` while still letting it read
+  # the users table.
+  authdb:
 
 volumes:
   pet_family_data:

@@ -162,8 +162,26 @@ async def _require_run(run_id: str, user: CurrentUser) -> dict:
 
 
 async def _get_run_json(run_id: str, user: CurrentUser) -> dict:
-    """Get the full run state as a JSON-serializable dict."""
-    run = await _require_run(run_id, user)
+    """Get the full run state as a JSON-serializable dict, for a caller whose
+    authorization for this run still needs checking."""
+    await _require_run(run_id, user)
+    return await get_run_json_unchecked(run_id)
+
+
+async def get_run_json_unchecked(run_id: str) -> dict:
+    """The same payload, without the household check.
+
+    Used by ws_manager's LISTEN fan-out, which has a run_id off a Postgres
+    channel and no user at all. Safe there because it never decides WHO gets
+    the payload — it only builds it, and the fan-out sends it exclusively to
+    sockets that already passed the check at connect time (routers/ws.py
+    authenticates the token and calls _get_run_json before accepting).
+
+    Not exposed as a route, and must never become one.
+    """
+    run = await db.fetchrow("SELECT * FROM agent.runs WHERE run_id = $1", run_id)
+    if not run:
+        raise ApiError(404, "Run not found")
     tasks = await db.fetch("SELECT * FROM agent.tasks WHERE run_id = $1 ORDER BY sequence, created_at", run_id)
     approvals = await db.fetch("SELECT * FROM agent.approvals WHERE run_id = $1 ORDER BY requested_at", run_id)
     questions = await db.fetch("SELECT * FROM agent.questions WHERE run_id = $1 ORDER BY requested_at", run_id)
@@ -352,10 +370,20 @@ async def get_run_trace(run_id: str, user: CurrentUser = Depends(get_current_use
 
 @router.post("/agent/runs/{run_id}/notify")
 async def notify_run_updated(run_id: str, user: CurrentUser = Depends(get_current_user)):
-    """Internal endpoint: StateStore calls this after updating run state,
-    so WebSocket clients can receive the latest state."""
-    run_json = await _get_run_json(run_id, user)
-    await ws_manager.broadcast_update(run_id, {"type": "state", "data": run_json})
+    """Internal endpoint: StateStore calls this after updating run state, so
+    WebSocket clients can receive the latest state.
+
+    Publishes rather than broadcasting locally. The process that receives this
+    is not necessarily the process holding the browser's socket — the agent
+    posts to whichever listener it can reach, while the browser is attached to
+    :4000 — so a local broadcast would reach nobody. See ws_manager.
+
+    The household check still runs here, on the caller. What it authorizes is
+    the right to announce that this run changed; the fan-out itself sends only
+    to sockets that were authorized when they connected.
+    """
+    await _require_run(run_id, user)
+    await ws_manager.publish(run_id)
     return {"status": "notified"}
 
 

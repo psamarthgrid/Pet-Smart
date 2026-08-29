@@ -1,6 +1,5 @@
-import httpx
-
 from config.settings import ollama_base_url
+from http_pool import get_client
 from models.base import Message, ModelClient
 
 
@@ -39,8 +38,8 @@ class OllamaClient(ModelClient):
         # think=true (the deep_reasoning tier) is dramatically slower on CPU —
         # verified against a real timeout at 120s during testing — so this
         # needs real headroom, not a typical HTTP-call timeout.
-        async with httpx.AsyncClient(base_url=ollama_base_url(), timeout=600.0) as client:
-            res = await client.post("/api/chat", json=payload)
-            res.raise_for_status()
-            data = res.json()
-            return data["message"]["content"]
+        client = get_client("ollama", base_url=ollama_base_url(), timeout=600.0)
+        res = await client.post("/api/chat", json=payload)
+        res.raise_for_status()
+        data = res.json()
+        return data["message"]["content"]

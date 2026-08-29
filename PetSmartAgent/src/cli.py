@@ -33,6 +33,7 @@ import json
 
 import auth_client
 from loop.orchestrator import InnerLoop
+from run_from_token import _flush
 from state.models import RunState
 from state.store import StateStore
 from triggers.chat import from_chat_message
@@ -203,7 +204,19 @@ def main() -> None:
     p_reject.set_defaults(fn=cmd_reject)
 
     args = parser.parse_args()
-    asyncio.run(args.fn(args))
+
+    async def _run_and_flush() -> None:
+        # Same teardown contract as run_from_token._flush, and for the same
+        # reason: notify_run is fire-and-forget now, and asyncio.run() cancels
+        # whatever is still pending the instant this returns. The CLI's own
+        # output doesn't depend on those broadcasts, but a browser watching
+        # the same run does.
+        try:
+            await args.fn(args)
+        finally:
+            await _flush()
+
+    asyncio.run(_run_and_flush())
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ from app.tool_helper import logged_tool
         "Search the food/treat catalog. With a query, ranks by semantic similarity (e.g. 'grain-free food' matches "
         "the right SKU even without an exact keyword match); without one, a plain filtered list."
     ),
-    meta={"risk_class": "read_only"},
+    meta={"risk_class": "read_only", "capability": "food_orders"},
 )
 @logged_tool("search_products", "Search food/treat products")
 async def search_products(
@@ -21,7 +21,7 @@ async def search_products(
 
 @mcp.tool(
     description="Get order history for a household (optionally filtered to one pet or a status) — one-time and Autoship orders.",
-    meta={"risk_class": "read_only"},
+    meta={"risk_class": "read_only", "capability": "food_orders"},
 )
 @logged_tool("get_pet_food_orders", "Get food orders")
 async def get_pet_food_orders(

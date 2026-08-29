@@ -5,7 +5,7 @@ from app.tool_helper import logged_tool
 
 @mcp.tool(
     description="Get a household's current Treats loyalty points balance.",
-    meta={"risk_class": "read_only"},
+    meta={"risk_class": "read_only", "capability": "loyalty"},
 )
 @logged_tool("get_treats_points_balance", "Get Treats points balance")
 async def get_treats_points_balance(household_id: str) -> dict:
@@ -14,7 +14,7 @@ async def get_treats_points_balance(household_id: str) -> dict:
 
 @mcp.tool(
     description="Redeem Treats points for a reward. Fails if the household's balance is lower than the requested points.",
-    meta={"risk_class": "write_financial"},
+    meta={"risk_class": "write_financial", "capability": "loyalty"},
 )
 @logged_tool("redeem_treats_points", "Redeem Treats points")
 async def redeem_treats_points(

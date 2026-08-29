@@ -72,7 +72,6 @@ src/
 │
 ├── prompts/                 # ← every prompt, plain markdown, nothing else lives here
 │   ├── system_boundary.md    # shared "here's what you can never decide alone" framing
-│   ├── routing.md             # Goal-adjacent: classify simple vs complex
 │   ├── planning.md             # Plan: goal + context → task list
 │   ├── observe.md               # Observe: did it work, is anything left
 │   └── summarize.md              # final response to the person, grounded in evidence

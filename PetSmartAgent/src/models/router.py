@@ -1,15 +1,27 @@
+import importlib
+
 from config.settings import TierConfig, model_config
-from models.anthropic_client import AnthropicClient
 from models.base import ModelClient
-from models.ollama_client import OllamaClient
-from models.openai_client import OpenAIClient
 from models.tracing import TracedClient
 
-_ADAPTERS = {
-    "ollama": OllamaClient,
-    "openai": OpenAIClient,
-    "anthropic": AnthropicClient,
+# Imported on first use rather than at module load. Every run pays this import
+# cost in a cold container (Dockerfile.agent spawns a fresh interpreter per
+# message), and only the providers actually named by a tier in
+# config/models.yaml are ever instantiated — today that's openai alone, so
+# eagerly importing all three meant parsing two adapters that never run.
+_ADAPTER_PATHS = {
+    "ollama": ("models.ollama_client", "OllamaClient"),
+    "openai": ("models.openai_client", "OpenAIClient"),
+    "anthropic": ("models.anthropic_client", "AnthropicClient"),
 }
+
+
+def _adapter_for(provider: str):
+    entry = _ADAPTER_PATHS.get(provider)
+    if not entry:
+        return None
+    module_name, class_name = entry
+    return getattr(importlib.import_module(module_name), class_name)
 
 
 class ModelRouter:
@@ -38,7 +50,7 @@ class ModelRouter:
 
     def _client_for_tier(self, tier: TierConfig) -> ModelClient:
         if tier.name not in self._cache:
-            adapter_cls = _ADAPTERS.get(tier.provider)
+            adapter_cls = _adapter_for(tier.provider)
             if not adapter_cls:
                 raise KeyError(f"No adapter registered for provider '{tier.provider}' (tier '{tier.name}')")
             self._cache[tier.name] = adapter_cls(

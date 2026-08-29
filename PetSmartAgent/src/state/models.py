@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, field
 
 from state.store import StateStore
@@ -28,11 +29,47 @@ class TaskState:
     status: str = "pending"  # pending | in_progress | done | failed | awaiting_approval | skipped
     result: dict | list | None = None
     sequence: int = 0
+    # Which ask this task serves. None on tasks created before agent.goals
+    # existed (the f4b8e2c71a95 migration deliberately did not invent an
+    # attribution for those) and on any caller that doesn't track goals.
+    goal_id: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
 
     @classmethod
     def from_row(cls, row: dict) -> TaskState:
+        return cls(**{k: v for k, v in row.items() if k in cls.__dataclass_fields__})
+
+
+@dataclass
+class GoalState:
+    """One ask the household made. A conversation makes several;
+    agent.runs.goal only ever held the first — see the f4b8e2c71a95 migration
+    for the failures that caused.
+
+    The two `superseded_*` fields are what stop an ask being dropped
+    invisibly. `satisfied` is evidence-backed (completed tasks on this goal);
+    `superseded` is intent-backed and requires pointing at the household
+    message that retired it, plus its words. A supersede with neither is not
+    an override — it's the agent deciding on its own — and both
+    loop/llm_json.normalize_goal_updates and the PATCH route reject it.
+    """
+
+    goal_id: str
+    run_id: str
+    text: str
+    origin: str = "follow_up"  # initial | follow_up
+    status: str = "open"  # open | satisfied | superseded
+    message_id: str | None = None
+    superseded_by_message_id: str | None = None
+    superseded_reason: str | None = None
+    sequence: int = 0
+    created_at: str | None = None
+    updated_at: str | None = None
+    resolved_at: str | None = None
+
+    @classmethod
+    def from_row(cls, row: dict) -> GoalState:
         return cls(**{k: v for k, v in row.items() if k in cls.__dataclass_fields__})
 
 
@@ -107,6 +144,9 @@ class RunState:
     tasks: list[TaskState] = field(default_factory=list)
     approvals: list[ApprovalState] = field(default_factory=list)
     questions: list[QuestionState] = field(default_factory=list)
+    # Every ask this conversation has made. `goal` above is still the first
+    # one; this is what says which are actually still open.
+    goals: list[GoalState] = field(default_factory=list)
 
     _store: StateStore | None = field(default=None, repr=False, compare=False)
 
@@ -137,11 +177,13 @@ class RunState:
         tasks = [TaskState.from_row(t) for t in row.pop("tasks", [])]
         approvals = [ApprovalState.from_row(a) for a in row.pop("approvals", [])]
         questions = [QuestionState.from_row(q) for q in row.pop("questions", [])]
+        goals = [GoalState.from_row(g) for g in row.pop("goals", [])]
         instance = cls(
             **{k: v for k, v in row.items() if k in cls.__dataclass_fields__},
             tasks=tasks,
             approvals=approvals,
             questions=questions,
+            goals=goals,
         )
         instance._store = store
         return instance
@@ -149,15 +191,113 @@ class RunState:
     # --- mutations (always persisted immediately) ----------------------
 
     async def add_task(
-        self, description: str, *, tool_name: str | None = None, tool_input: dict | None = None, pet_id: str | None = None, sequence: int = 0
+        self,
+        description: str,
+        *,
+        tool_name: str | None = None,
+        tool_input: dict | None = None,
+        pet_id: str | None = None,
+        sequence: int = 0,
+        goal_id: str | None = None,
     ) -> TaskState:
         row = await self._store.create_task(
-            self.run_id, description=description, tool_name=tool_name, tool_input=tool_input, pet_id=pet_id, sequence=sequence
+            self.run_id,
+            description=description,
+            tool_name=tool_name,
+            tool_input=tool_input,
+            pet_id=pet_id,
+            sequence=sequence,
+            goal_id=goal_id,
         )
         task = TaskState.from_row(row)
         self.tasks.append(task)
-        await self._store.notify_run(self.run_id)
+        self._store.notify_run_soon(self.run_id)
         return task
+
+    # --- goals ---------------------------------------------------------
+
+    async def add_goal(self, text: str, *, origin: str = "follow_up", message_id: str | None = None) -> GoalState:
+        """Record a new ask. `sequence` is derived rather than passed so the
+        ordering can't drift from the number of goals actually recorded."""
+        row = await self._store.create_goal(
+            self.run_id, text=text, origin=origin, message_id=message_id, sequence=len(self.goals)
+        )
+        goal = GoalState.from_row(row)
+        self.goals.append(goal)
+        self._store.notify_run_soon(self.run_id)
+        return goal
+
+    async def mark_goal_satisfied(self, goal_id: str) -> GoalState | None:
+        """Evidence-backed close. Refuses when this goal has no completed work
+        to point at — the same discipline observe() applies to task results,
+        enforced here so a model that simply asserts "done" can't retire an ask
+        that never had anything done for it.
+
+        Also refuses while any *change* attempted for this goal is still
+        unfinished. A booking that failed, or is queued, or is sitting in
+        awaiting_approval means the thing the household asked for demonstrably
+        hasn't happened yet, whatever else got done around it — and a goal
+        closed here stops being reported as outstanding by summarize, so this
+        is the last point at which that can be caught.
+
+        Deliberately NOT refusing merely because all completed work was
+        read-only: plenty of asks ("what food is Bella on") are answered
+        entirely by reading, and blocking those would produce false "I didn't
+        finish this" reports. That case is handled where the intent is
+        legible — observe gets a `changes_actually_made` count per goal and is
+        told that lookups don't complete an action (see prompts/observe.md and
+        observe._changes_made).
+        """
+        mine = [t for t in self.tasks if t.goal_id == goal_id]
+        if not any(t.status == "done" for t in mine):
+            print(
+                f"[goals] refusing to mark {goal_id} satisfied: no completed tasks on it",
+                file=sys.stderr,
+            )
+            return None
+        unfinished_writes = [
+            t
+            for t in mine
+            if t.status in ("pending", "in_progress", "failed", "awaiting_approval")
+            and (t.tool_name or "") not in ("", None)
+        ]
+        if unfinished_writes:
+            detail = ", ".join(f"{t.tool_name}({t.status})" for t in unfinished_writes[:3])
+            print(
+                f"[goals] refusing to mark {goal_id} satisfied: work still outstanding — {detail}",
+                file=sys.stderr,
+            )
+            return None
+        return await self._apply_goal_status(goal_id, "satisfied")
+
+    async def supersede_goal(self, goal_id: str, *, message_id: str, reason: str) -> GoalState | None:
+        """Intent-backed close: this ask stopped mattering because of something
+        the household said.
+
+        Both arguments are mandatory and checked, here and again in the API
+        (see UpdateGoal). A supersede that can't cite the turn that caused it
+        isn't an override, it's the agent dropping work on its own judgement —
+        which is the exact failure mode agent.goals exists to make visible.
+        """
+        if not (message_id and (reason or "").strip()):
+            print(
+                f"[goals] refusing to supersede {goal_id}: needs both a message_id and a quoted reason",
+                file=sys.stderr,
+            )
+            return None
+        return await self._apply_goal_status(
+            goal_id, "superseded", superseded_by_message_id=message_id, superseded_reason=reason.strip()
+        )
+
+    async def _apply_goal_status(self, goal_id: str, status: str, **audit) -> GoalState | None:
+        row = await self._store.update_goal(goal_id, status=status, **audit)
+        updated = GoalState.from_row(row)
+        for i, g in enumerate(self.goals):
+            if g.goal_id == goal_id:
+                self.goals[i] = updated
+                break
+        self._store.notify_run_soon(self.run_id)
+        return updated
 
     async def update_task(self, task_id: str, *, status: str | None = None, result=_UNSET) -> TaskState:
         """`result` uses a sentinel rather than None as its default because a
@@ -188,7 +328,7 @@ class RunState:
             if t.task_id == task_id:
                 self.tasks[i] = updated
                 break
-        await self._store.notify_run(self.run_id)
+        self._store.notify_run_soon(self.run_id)
         return updated
 
     async def request_approval(self, task_id: str, reason: str) -> ApprovalState:
@@ -229,26 +369,26 @@ class RunState:
             if q.question_id == question_id:
                 self.questions[i] = answered
                 break
-        await self._store.notify_run(self.run_id)
+        self._store.notify_run_soon(self.run_id)
         return answered
 
     async def set_context(self, context: dict) -> None:
         row = await self._store.update_run(self.run_id, context=context)
         self.context = row["context"]
         self.updated_at = row["updated_at"]
-        await self._store.notify_run(self.run_id)
+        self._store.notify_run_soon(self.run_id)
 
     async def set_status(self, status: str) -> None:
         row = await self._store.update_run(self.run_id, status=status)
         self.status = row["status"]
         self.updated_at = row["updated_at"]
         self.completed_at = row.get("completed_at")
-        await self._store.notify_run(self.run_id)
+        self._store.notify_run_soon(self.run_id)
 
     async def set_final_response(self, text: str) -> None:
         row = await self._store.update_run(self.run_id, final_response=text)
         self.final_response = row["final_response"]
-        await self._store.notify_run(self.run_id)
+        self._store.notify_run_soon(self.run_id)
 
     async def set_activity(self, message: str) -> None:
         """Ephemeral 'what the agent is doing right now' signal ('Gathering
@@ -282,3 +422,16 @@ class RunState:
     @property
     def pending_questions(self) -> list[QuestionState]:
         return [q for q in self.questions if q.status == "pending"]
+
+    @property
+    def open_goals(self) -> list[GoalState]:
+        """The asks still outstanding. What Plan should be working on, what
+        Observe should be judging, and — if any are left when a run ends —
+        what summarize has to tell the household about rather than reporting
+        success. A run created before agent.goals existed has none of these,
+        so every caller must treat empty as "fall back to run.goal" rather
+        than "nothing to do"."""
+        return [g for g in self.goals if g.status == "open"]
+
+    def tasks_for_goal(self, goal_id: str) -> list[TaskState]:
+        return [t for t in self.tasks if t.goal_id == goal_id]

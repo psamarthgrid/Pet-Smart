@@ -95,6 +95,7 @@ export default function ChatPage({ token, currentRunId, onSelectRun, pets }) {
   const [pendingMessages, setPendingMessages] = useState([])
   const wsRef = useRef(null)
   const messagesEndRef = useRef(null)
+  const inputRef = useRef(null)
 
   // The read-only/write split for the plan card. One fetch per page load,
   // memoized in lib/taskView — see loadRiskClasses.
@@ -158,6 +159,16 @@ export default function ChatPage({ token, currentRunId, onSelectRun, pets }) {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [run?.tasks, run?.messages, run?.questions, pendingMessages])
+
+  // Typing is the ONLY way to answer a text-only question (no buttons to
+  // tap), so pull focus into the composer the moment one appears — but never
+  // steal it for a question that has options, where tapping is the norm.
+  useEffect(() => {
+    const openQuestion = (run?.questions || []).find(
+      (q) => q.status === 'pending' && (q.options || []).length === 0
+    )
+    if (openQuestion) inputRef.current?.focus()
+  }, [run?.questions])
 
   // One composer for both cases — starting a run and continuing one. The old
   // UI had a separate "Start a new conversation" form, which meant the landing
@@ -408,7 +419,18 @@ export default function ChatPage({ token, currentRunId, onSelectRun, pets }) {
             {/* Pinned after the transcript, not placed in it: this is a live
                 status panel for the turn in flight, not a conversation event. */}
             {run.tasks && run.tasks.length > 0 && (
-              <PlanCard tasks={run.tasks} riskMap={riskMap} running={run.status === 'running'} />
+              <PlanCard tasks={run.tasks} riskMap={riskMap} status={run.status} />
+            )}
+
+            {/* What the learning layer (src/learn) recorded this run. Shown
+                regardless of status, unlike the activity line below: the point
+                is that a remembered rule is never invisible again, and the
+                turn it was learned on is over by the time it appears. */}
+            {run.context?._learned?.length > 0 && (
+              <div className="learned-line">
+                <Sparkles size={13} />
+                <span>Learned: {run.context._learned.join(' · ')}</span>
+              </div>
             )}
 
             {/* set_activity already writes parent-facing strings ("Working out
@@ -432,6 +454,7 @@ export default function ChatPage({ token, currentRunId, onSelectRun, pets }) {
         <div className={`composer-pill ${locked ? 'locked' : ''}`}>
           <Sparkles size={18} className="composer-spark" />
           <input
+            ref={inputRef}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             placeholder={

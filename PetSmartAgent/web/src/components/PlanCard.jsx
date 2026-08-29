@@ -16,24 +16,40 @@ function StepIcon({ status }) {
   return <Circle size={15} className="step-icon pending" />
 }
 
-export default function PlanCard({ tasks, riskMap, running }) {
+export default function PlanCard({ tasks, riskMap, status }) {
   const [showLookups, setShowLookups] = useState(false)
   const { actions, lookups } = partitionTasks(tasks, riskMap)
 
-  // Everything was a lookup — there is no plan to show, just the reads. Say so
-  // plainly instead of rendering an empty checklist.
+  // The card is pinned below the transcript for the whole conversation, not
+  // just the turn in flight, so every line in it has to be true once the run
+  // has stopped as well. The preamble is therefore driven by run status, not
+  // hardcoded: an in-progress "…" that never resolves reads as a hung agent
+  // long after the agent is actually waiting on the person.
+  const running = status === 'running'
+  const waiting = status === 'awaiting_input' || status === 'awaiting_approval'
   const settled = allSettled(actions)
+
+  // Everything was a lookup — there is no plan to show, just the reads. While
+  // they're happening that's worth a line; once the run stops it isn't, and
+  // the collapsed "Looked up N things" toggle below already says it more
+  // quietly. null means "render no preamble at all".
   const preamble = actions.length === 0
-    ? 'Looking things up…'
+    ? (running ? 'Looking things up…' : null)
     : settled
       ? "Here's what I did:"
-      : running
-        ? "Here's the plan — I'll run it and check in once:"
-        : "Here's the plan:"
+      : waiting
+        ? "Here's where I got to:"
+        : running
+          ? "Here's the plan — I'll run it and check in once:"
+          : "Here's the plan:"
+
+  // Nothing left to say: no preamble, no steps, no lookups. Don't leave an
+  // empty bubble pinned to the transcript.
+  if (!preamble && actions.length === 0 && lookups.length === 0) return null
 
   return (
     <div className="bubble agent">
-      <div className="plan-preamble">{preamble}</div>
+      {preamble && <div className="plan-preamble">{preamble}</div>}
 
       {actions.length > 0 && (
         <div className="plan-steps">

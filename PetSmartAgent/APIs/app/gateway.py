@@ -96,6 +96,63 @@ async def _check_prohibitions(household_id: str, tool_name: str) -> None:
     raise PendingApproval(str(pending["pending_action_id"]), reason)
 
 
+# Tools that destroy a previously-approved commitment. Held for a human every
+# time, with no threshold involved — see _require_approval_for_destructive.
+_DESTRUCTIVE_TOOLS: dict[str, str] = {
+    "cancel_boarding_hold": "cancel a boarding reservation",
+    "cancel_grooming_appointment": "cancel a grooming appointment",
+}
+
+
+async def _require_approval_for_destructive(household_id: str, tool_name: str, tool_input: dict) -> None:
+    """Always-hold gate for the tools in _DESTRUCTIVE_TOOLS, regardless of
+    amount.
+
+    Why this exists as its own path rather than a threshold: these tools have
+    no monetary amount at all, so gate_action's threshold branch can never
+    reach them — which is exactly how a real incident happened. The household
+    said "the trip got cancelled, can you cancel the reservations?" and the
+    agent cancelled SIX of Bella's reservations, including ones in November
+    and December unrelated to any trip. Every one went through with no human
+    confirmation, while *creating* a single one of those same bookings had
+    required approval twice for crossing the $50 threshold. Cost was gated;
+    destruction was not.
+
+    These were previously listed in _UNGATED_ACKNOWLEDGED as "no amount;
+    fully reversible". The second half was wrong: cancelling frees the
+    suite/date inventory for someone else (see the cancel routes, which set
+    slots back to 'available'), so it cannot be undone by re-running it —
+    re-booking may find the slot gone, at a different price, and the
+    original notes/preferences are lost.
+
+    Same shape as _check_prohibitions above: insert a pending_actions row
+    with a NULL amount and raise, so the existing approve/reject plumbing
+    (resolve_pending_action, and the run's own approval pause in
+    src/loop/act.py) carries it with no new machinery. triggered_by_policy
+    records why the hold happened, since no policy_rules row drove it.
+    """
+    what = _DESTRUCTIVE_TOOLS.get(tool_name)
+    if not what:
+        return
+    reason = (
+        f"Confirm before I {what} — this frees the slot for someone else "
+        "and can't be undone by re-running it"
+    )
+    row = await db.fetchrow(
+        """
+        INSERT INTO gateway.pending_actions (household_id, tool_name, tool_input, amount, currency, reason, triggered_by_policy)
+        VALUES ($1, $2, $3, NULL, NULL, $4, $5)
+        RETURNING *
+        """,
+        household_id,
+        tool_name,
+        tool_input,
+        reason,
+        "destructive_action=always_confirm",
+    )
+    raise PendingApproval(str(row["pending_action_id"]), reason)
+
+
 async def gate_financial_action(
     *, household_id: str, tool_name: str, tool_input: dict, amount: float, currency: str = "usd"
 ) -> None:
@@ -213,6 +270,9 @@ async def gate_action(
         return  # doc 02: nothing to threshold-check on these
 
     await _check_prohibitions(household_id, tool_name)
+    # Before the amount logic, deliberately: these tools have no amount, so
+    # anything downstream of here can never hold them.
+    await _require_approval_for_destructive(household_id, tool_name, tool_input)
 
     if risk == "write_financial":
         if amount is None:
@@ -236,10 +296,13 @@ async def gate_action(
 # monetary amount at all in this schema (it only moves a ship date).
 _UNGATED_ACKNOWLEDGED = {
     "expedite_autoship_order": "no monetary amount exists in this schema — see GATEWAY.md 'Where this diverges'",
-    "pause_autoship_subscription": "no amount; fully reversible",
-    "cancel_grooming_appointment": "no amount; fully reversible",
-    "cancel_boarding_hold": "no amount; fully reversible",
-    "reschedule_grooming_appointment": "no amount; fully reversible",
+    "pause_autoship_subscription": "no amount; genuinely reversible — resume_autoship_subscription restores it exactly",
+    "reschedule_grooming_appointment": "no amount; moves a booking rather than destroying it",
+    # cancel_boarding_hold and cancel_grooming_appointment used to live here
+    # with the reason "no amount; fully reversible". They are now gated
+    # unconditionally via _DESTRUCTIVE_TOOLS: cancelling releases the
+    # suite/slot to someone else, so re-running it does not restore the
+    # booking. See _require_approval_for_destructive for the incident.
 }
 
 

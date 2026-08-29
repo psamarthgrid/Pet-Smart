@@ -601,6 +601,24 @@
   border-radius: 20px;
 }
 
+/* The learning layer's note. Same quiet register as .activity-line, but not
+   italic and not transient — this one stays for the rest of the run. */
+.learned-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  font-size: 13px;
+  color: var(--color-text-muted);
+  padding: 2px 4px 8px;
+  line-height: 1.5;
+}
+
+.learned-line svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+  color: var(--accent-orange);
+}
+
 .activity-line {
   display: flex;
   align-items: center;

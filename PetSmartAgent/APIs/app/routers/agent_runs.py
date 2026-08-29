@@ -124,31 +124,52 @@ async def _create_run_row(
         trigger_source,
         context or {},
     )
-    await _append_message(run["run_id"], "user", goal)
+    message_id = await _append_message(run["run_id"], "user", goal)
+    # The run's first ask, as a real goal row. Created here rather than by the
+    # loop so it exists for every entry point (this route, start_chat, cli.py)
+    # and for a run that is created but never picked up — the same reasoning
+    # that puts run creation itself here.
+    await db.execute(
+        """
+        INSERT INTO agent.goals (run_id, text, origin, message_id, sequence)
+        VALUES ($1, $2, 'initial', $3, 0)
+        """,
+        run["run_id"],
+        goal,
+        message_id,
+    )
     return run
 
 
-async def _append_message(run_id, role: str, content: str) -> None:
+async def _append_message(run_id, role: str, content: str) -> str | None:
     """One conversational turn, timestamped. This is what makes the chat
     transcript renderable in the order things actually happened —
     agent.runs.final_response is overwritten on every turn, so it can only
     ever show the newest reply, and context.follow_up_messages carries no
     timestamps at all. See the be71c4d9f2a0 migration.
 
+    Returns the new message_id, or None if nothing was recorded. Callers use
+    it to anchor an agent.goals row to the turn that introduced it, and to
+    anchor a supersede to the turn that caused it — the whole
+    "no goal gets dropped without something to cite" guarantee depends on that
+    id existing, so it has to come back out of here.
+
     Never raises into the caller's path: a run whose message log missed a row
     is a cosmetic problem, and must not be able to fail the run itself or
     reject a mutation that already happened."""
     if not (content or "").strip():
-        return
+        return None
     try:
-        await db.execute(
-            "INSERT INTO agent.messages (run_id, role, content) VALUES ($1, $2, $3)",
+        row = await db.fetchrow(
+            "INSERT INTO agent.messages (run_id, role, content) VALUES ($1, $2, $3) RETURNING message_id",
             run_id,
             role,
             content,
         )
+        return str(row["message_id"]) if row else None
     except Exception as err:  # noqa: BLE001 — transcript bookkeeping, never fatal
         print(f"[messages] failed to record {role} turn for run {run_id}: {err}", file=sys.stderr)
+        return None
 
 
 class CreateRun(BaseModel):
@@ -192,6 +213,9 @@ async def _get_run_json(run_id: str, user: CurrentUser) -> dict:
     messages = await db.fetch(
         "SELECT * FROM agent.messages WHERE run_id = $1 ORDER BY created_at", run_id
     )
+    goals = await db.fetch(
+        "SELECT * FROM agent.goals WHERE run_id = $1 ORDER BY sequence, created_at", run_id
+    )
     return dict(run) | {
         "tasks": [dict(t) for t in tasks],
         "approvals": [dict(a) for a in approvals],
@@ -199,6 +223,11 @@ async def _get_run_json(run_id: str, user: CurrentUser) -> dict:
         # The chat transcript, in the order it happened — rides the existing
         # WebSocket state broadcast so the UI needs no extra fetch.
         "messages": [dict(m) for m in messages],
+        # Every ask this conversation has made, with its own status. runs.goal
+        # is still the first one, denormalised; this is what says which are
+        # actually still open. Small (one row per request), so unlike the LLM
+        # trace it's fine to ride the broadcast.
+        "goals": [dict(g) for g in goals],
     }
 
 
@@ -473,6 +502,11 @@ class CreateTask(BaseModel):
     tool_name: str | None = None
     tool_input: dict | None = None
     sequence: int = 0
+    # Which ask this task serves (agent.goals). Nullable so a caller that
+    # doesn't track goals still works, but the loop always sets it — it's what
+    # lets observe judge one ask at a time and keeps a new request's opening
+    # lookups from being mistaken for a repeat of an earlier one.
+    goal_id: str | None = None
 
 
 @router.post("/agent/runs/{run_id}/tasks", status_code=201)
@@ -480,8 +514,8 @@ async def create_task(run_id: str, body: CreateTask, user: CurrentUser = Depends
     await _require_run(run_id, user)
     return await db.fetchrow(
         """
-        INSERT INTO agent.tasks (run_id, pet_id, description, tool_name, tool_input, sequence)
-        VALUES ($1, $2, $3, $4, $5, $6)
+        INSERT INTO agent.tasks (run_id, pet_id, description, tool_name, tool_input, sequence, goal_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
         RETURNING *
         """,
         run_id,
@@ -490,6 +524,7 @@ async def create_task(run_id: str, body: CreateTask, user: CurrentUser = Depends
         body.tool_name,
         body.tool_input or {},
         body.sequence,
+        body.goal_id,
     )
 
 
@@ -671,6 +706,88 @@ async def create_question(run_id: str, body: CreateQuestion, user: CurrentUser =
     )
 
 
+# --- Goals ----------------------------------------------------------------
+
+
+class CreateGoal(BaseModel):
+    text: str
+    origin: Literal["initial", "follow_up"] = "follow_up"
+    message_id: str | None = None
+    sequence: int = 0
+
+
+@router.post("/agent/runs/{run_id}/goals", status_code=201)
+async def create_goal(run_id: str, body: CreateGoal, user: CurrentUser = Depends(get_current_user)):
+    """One ask. A conversation makes several; runs.goal only ever held the
+    first (see the f4b8e2c71a95 migration)."""
+    await _require_run(run_id, user)
+    return await db.fetchrow(
+        """
+        INSERT INTO agent.goals (run_id, text, origin, message_id, sequence)
+        VALUES ($1, $2, $3, $4, $5) RETURNING *
+        """,
+        run_id,
+        body.text,
+        body.origin,
+        body.message_id,
+        body.sequence,
+    )
+
+
+class UpdateGoal(BaseModel):
+    """A goal's lifecycle transition.
+
+    `superseded_by_message_id` and `superseded_reason` are required together
+    when status is 'superseded', and rejected otherwise — enforced below
+    rather than trusted, because the whole point of this shape is that a goal
+    cannot be abandoned without an attributable cause. The agent-side
+    validator (src/loop/llm_json.normalize_goal_updates) drops a model's
+    unsupported supersede before it ever gets here; this is the second line,
+    so a bug or a direct API call can't bypass it either.
+    """
+
+    status: Literal["open", "satisfied", "superseded"]
+    superseded_by_message_id: str | None = None
+    superseded_reason: str | None = None
+
+
+@router.patch("/agent/goals/{goal_id}")
+async def update_goal(goal_id: str, body: UpdateGoal, user: CurrentUser = Depends(get_current_user)):
+    goal = await db.fetchrow("SELECT * FROM agent.goals WHERE goal_id = $1", goal_id)
+    if not goal:
+        raise ApiError(404, "Goal not found")
+    run = await db.fetchrow("SELECT household_id FROM agent.runs WHERE run_id = $1", goal["run_id"])
+    if not run or str(run["household_id"]) != user.household_id:
+        raise ApiError(403, "Not authorized for this goal")
+
+    if body.status == "superseded":
+        if not (body.superseded_by_message_id and (body.superseded_reason or "").strip()):
+            raise ApiError(
+                400,
+                "A superseded goal needs both superseded_by_message_id and superseded_reason — "
+                "an ask can only be dropped by pointing at what the household said, never on inference alone",
+            )
+    elif body.superseded_by_message_id or body.superseded_reason:
+        raise ApiError(400, "superseded_* fields only apply to status='superseded'")
+
+    return await db.fetchrow(
+        """
+        UPDATE agent.goals
+           SET status = $1,
+               superseded_by_message_id = $2,
+               superseded_reason = $3,
+               resolved_at = CASE WHEN $1 IN ('satisfied', 'superseded') THEN now() ELSE NULL END,
+               updated_at = now()
+         WHERE goal_id = $4
+        RETURNING *
+        """,
+        body.status,
+        body.superseded_by_message_id,
+        body.superseded_reason,
+        goal_id,
+    )
+
+
 class CreateMessage(BaseModel):
     role: Literal["user", "assistant"]
     content: str
@@ -684,8 +801,10 @@ async def create_message(run_id: str, body: CreateMessage, user: CurrentUser = D
     Run creation and final responses record themselves in _create_run_row and
     update_run, which both paths already go through."""
     await _require_run(run_id, user)
-    await _append_message(run_id, body.role, body.content)
-    return {"run_id": run_id, "role": body.role}
+    message_id = await _append_message(run_id, body.role, body.content)
+    # message_id goes back so the caller can anchor a goal (or a supersede) to
+    # this exact turn — see agent.goals.message_id.
+    return {"run_id": run_id, "role": body.role, "message_id": message_id}
 
 
 class ResolveQuestion(BaseModel):

@@ -263,6 +263,23 @@ async def reschedule_appointment(appointment_id: str, body: Reschedule, user: Cu
 @router.post("/salon/appointments/{appointment_id}/cancel")
 async def cancel_appointment(appointment_id: str, user: CurrentUser = Depends(get_current_user)):
     await _require_appointment_owner(appointment_id, user)
+
+    # Held for a human every time — cancelling releases the calendar slot
+    # below, so re-running this does not restore the appointment. Same
+    # ordering rule as book_appointment: gate before mutating. See
+    # gateway._DESTRUCTIVE_TOOLS.
+    await gateway.gate_action(
+        household_id=user.household_id,
+        tool_name="cancel_grooming_appointment",
+        tool_input={"appointment_id": appointment_id},
+    )
+    return await _execute_cancel_appointment({"appointment_id": appointment_id})
+
+
+async def _execute_cancel_appointment(tool_input: dict) -> dict:
+    """The real mutation, standalone so the gateway can run it after a human
+    approves a held cancellation — same pattern as _execute_book_appointment."""
+    appointment_id = tool_input["appointment_id"]
     async with db.transaction() as conn:
         appt = await conn.fetchrow(
             """
@@ -278,3 +295,6 @@ async def cancel_appointment(appointment_id: str, user: CurrentUser = Depends(ge
             "UPDATE salon.calendar_slots SET status = 'available', pet_id = NULL WHERE slot_id = $1", appt["slot_id"]
         )
         return dict(appt)
+
+
+gateway.register_executor("cancel_grooming_appointment", _execute_cancel_appointment)

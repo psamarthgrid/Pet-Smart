@@ -85,9 +85,13 @@ tiers:
 # task" mapping — add a new task name here as new stages get built (e.g. once
 # the outer loop needs its own classification step).
 tasks:
-  route_request: fast_routing          # Goal stage: classify the request (simple vs complex)
+  # No route_request entry any more: the Goal-stage LLM classification was
+  # removed after being measured at 3.4s per turn with 0 reasoning tokens and a
+  # complexity verdict that contradicted itself on identical text. Its two jobs
+  # are now local — loop/triage.looks_like_question and
+  # loop/plan._tier_for_iteration.
   plan_tasks: planning                 # Plan stage: goal + context -> task list
-  plan_tasks_hard: deep_reasoning      # Plan stage, when route_request flags the request as complex
+  plan_tasks_hard: deep_reasoning      # Plan stage, from the 3rd pass on (see plan._tier_for_iteration)
   answer_question: planning            # Answer stage: a pure question, answered from gathered context only
   observe_result: planning             # Observe stage: did this work, is anything left to do
   summarize_run: fast_routing          # Final response to the person, grounded in task results
@@ -98,3 +102,8 @@ tasks:
   # a bigger tier: the sandbox's job is "do the smallest amount of work
   # needed", same intent as the gpt-4o-mini default this replaces.
   sandbox_fallback: fast_routing
+  # The learning layer (src/learn) — decides what from a finished turn is
+  # worth remembering. fast_routing because it is classification over text
+  # already in hand, not reasoning: the hard part was never the judgement,
+  # it was that the planner had four other jobs competing with it.
+  extract_learnings: fast_routing

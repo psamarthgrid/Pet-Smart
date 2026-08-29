@@ -1,5 +1,5 @@
 from loop.goal import Goal
-from loop.plan import format_skills
+from loop.plan import format_skills, latest_message
 from models.base import Message
 from models.router import ModelRouter
 from prompt_loader import render, system_boundary
@@ -35,8 +35,30 @@ async def summarize(goal: Goal, run: RunState, router: ModelRouter) -> str:
     ]
     pending_approvals = [{"reason": a.reason} for a in run.pending_approvals]
 
+    # The live ask, not just the original goal. Without this, summarize wrote
+    # every turn's reply against the goal the conversation STARTED with:
+    # asked "can you show all the reservations I have for Bella?" four turns
+    # into a trip-planning run, it answered with a trip summary, because
+    # "Get us ready for the trip next week" was the only request it could
+    # see. Same reasoning as plan.py's latest_message handling — on any
+    # re-entry the live ask is the last follow-up.
+    # Anything still open when the run ends. A run can stop for reasons that
+    # have nothing to do with being finished — MAX_PLAN_ITERATIONS, the
+    # spin guard, an Observe verdict — and before goals existed there was no
+    # record of "this was asked and never done", so the final response was
+    # written as though everything had gone fine either way. That is how a
+    # request to cancel reservations came back as a restatement of the
+    # bookings. Naming them is the honest ending; see prompts/summarize.md.
+    unfinished = [{"they_asked": g.text} for g in run.open_goals]
+
     prompt = render(
-        "summarize", goal=goal.text, all_tasks=all_tasks, pending_approvals=pending_approvals, skills=format_skills(run.context)
+        "summarize",
+        goal=goal.text,
+        latest_message=latest_message(run.context) or "(none — this is the original request)",
+        all_tasks=all_tasks,
+        pending_approvals=pending_approvals,
+        unfinished_asks=unfinished or "(none — everything asked for was handled)",
+        skills=format_skills(run.context),
     )
     return await router.for_task("summarize_run").complete(
         [Message("system", system_boundary()), Message("user", prompt)], json_mode=False

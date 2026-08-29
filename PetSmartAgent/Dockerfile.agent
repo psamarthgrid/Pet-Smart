@@ -17,13 +17,19 @@
 # reach on the host filesystem or network beyond what's declared below.
 #
 # NOT solved here: the sandbox's own Docker-in-Docker need (src/sandbox/
-# executor.py's DockerSandboxClient spawns ITS OWN containers, which would
-# require mounting the host's docker.sock into this container — a
-# privilege that would undermine the isolation this Dockerfile exists to
-# add). SANDBOX_OPENAI_API_KEY is unset in this dev environment, so
-# SandboxExecutor.is_available is already False and that path never
-# fires — deferred, not silently broken, until sandbox-in-container is
-# deliberately designed.
+# executor.py's `run` action spawns ITS OWN containers, which would require
+# mounting the host's docker.sock into this container — a privilege that
+# would undermine the isolation this Dockerfile exists to add). That action
+# stays unavailable here, deliberately, until sandbox-in-container is
+# designed on purpose.
+#
+# The sandbox as a whole is NOT disabled by that, though. Its other action,
+# query_db, needs no Docker at all — it runs host-side in the agent's own
+# process against a read-only Postgres role, reaching the host over the
+# --add-host=host.docker.internal mapping the spawn call already sets. So
+# this image runs the sandbox in query-only mode, which covers the
+# data-analysis tasks that are the realistic reason Plan emits a
+# tool_name=None task. See SandboxExecutor.is_available.
 
 FROM python:3.12-slim
 
@@ -41,6 +47,20 @@ COPY MCP/app ./MCP/app
 COPY MCP/main.py ./MCP/main.py
 
 COPY src/ ./src/
+
+# Precompile to .pyc at build time. Every chat message spawns a fresh
+# container and therefore a fresh interpreter (see agent_runs.py's
+# _spawn_agent_container), so without this each one re-compiles src/ and
+# MCP/app/ from source before doing any work — and PYTHONDONTWRITEBYTECODE
+# below means it could never cache the result anyway. `|| true` because
+# compileall exits non-zero on any file it can't compile, which shouldn't
+# fail the image build over a module that isn't on a live code path.
+RUN python -m compileall -q /app/src /app/MCP || true
+
+# Nothing should write .pyc at runtime: the container is started with --rm, so
+# anything cached inside it is discarded seconds later. Paired with the
+# build-time compileall above, which is where the caching actually happens.
+ENV PYTHONDONTWRITEBYTECODE=1
 
 WORKDIR /app/src
 

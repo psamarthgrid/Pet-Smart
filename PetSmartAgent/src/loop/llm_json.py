@@ -88,6 +88,67 @@ def normalize_needs_input(raw) -> dict | None:
     return {"question": question.strip(), "options": _normalize_options(raw.get("options"))}
 
 
+_GOAL_STATUSES = {"satisfied", "superseded"}
+
+
+def normalize_goal_updates(raw, open_goal_ids: set[str]) -> list[dict]:
+    """Observe's per-goal verdicts (observe.md's `goal_updates`), filtered down
+    to the ones that are actually allowed to happen.
+
+    This is where "a goal must never be dropped silently" is enforced, rather
+    than merely asked for in the prompt — the same reasoning that made
+    _LEARNING_OWNED_TOOLS a code-level exclusion instead of prompt guidance
+    (see loop/plan.py: two rounds of prompt instructions were verified
+    insufficient). Rules, and what each is protecting against:
+
+      - Unknown or already-closed goal_id is dropped. A model referring to a
+        goal that isn't open can't be acted on, and guessing which one it meant
+        would be worse than ignoring it.
+      - `superseded` REQUIRES a non-empty reason quoting what the household
+        said. An ask retired on the agent's own inference, with nothing to
+        cite, is exactly the silent override this exists to prevent; without a
+        reason the update is dropped and the goal stays open.
+      - Anything other than satisfied/superseded is dropped. Notably a model
+        cannot reopen a closed goal here, and cannot invent a new status.
+      - Duplicates keep the first verdict, so a reply that contradicts itself
+        about one goal doesn't apply both.
+
+    Everything dropped is reported to stderr rather than swallowed: a run that
+    quietly declined to close a goal should be diagnosable afterwards.
+    """
+    if not isinstance(raw, list):
+        return []
+    updates: list[dict] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        goal_id = item.get("goal_id")
+        status = str(item.get("status") or "").strip().lower()
+        reason = str(item.get("reason") or "").strip()
+
+        if not isinstance(goal_id, str) or goal_id not in open_goal_ids:
+            print(f"[goals] dropping update for unknown/closed goal {goal_id!r}", file=sys.stderr)
+            continue
+        if goal_id in seen:
+            print(f"[goals] dropping duplicate update for goal {goal_id}", file=sys.stderr)
+            continue
+        if status not in _GOAL_STATUSES:
+            print(f"[goals] dropping update for goal {goal_id}: bad status {status!r}", file=sys.stderr)
+            continue
+        if status == "superseded" and not reason:
+            print(
+                f"[goals] refusing to supersede goal {goal_id}: no reason given. "
+                "An ask can only be retired by citing what the household said.",
+                file=sys.stderr,
+            )
+            continue
+
+        seen.add(goal_id)
+        updates.append({"goal_id": goal_id, "status": status, "reason": reason})
+    return updates
+
+
 def validate_tasks(raw_tasks: list, *, source: str) -> list[dict]:
     """Normalizes each entry in `tasks`/`new_tasks` (see _normalize_task)
     and drops anything still unusable afterward, rather than letting a

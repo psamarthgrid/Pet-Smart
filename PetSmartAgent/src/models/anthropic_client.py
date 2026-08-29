@@ -1,7 +1,6 @@
 import os
 
-import httpx
-
+from http_pool import get_client
 from models.base import Message, ModelClient
 
 
@@ -47,16 +46,20 @@ class AnthropicClient(ModelClient):
         if system:
             payload["system"] = system
 
-        async with httpx.AsyncClient(timeout=120.0) as client:
-            res = await client.post(
-                "https://api.anthropic.com/v1/messages",
-                headers={
-                    "x-api-key": api_key,
-                    "anthropic-version": "2023-06-01",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-            )
-            res.raise_for_status()
-            data = res.json()
-            return "".join(block["text"] for block in data["content"] if block["type"] == "text")
+        # Pooled, same as OpenAIClient — see http_pool. This adapter is
+        # currently unused (no tier sets provider: anthropic), but keeping the
+        # connection handling identical means switching a tier over doesn't
+        # silently reintroduce a handshake per call.
+        client = get_client("anthropic", timeout=120.0)
+        res = await client.post(
+            "https://api.anthropic.com/v1/messages",
+            headers={
+                "x-api-key": api_key,
+                "anthropic-version": "2023-06-01",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+        )
+        res.raise_for_status()
+        data = res.json()
+        return "".join(block["text"] for block in data["content"] if block["type"] == "text")

@@ -33,6 +33,18 @@ bookings/subscriptions, etc. — treat any preference here as a hard
 constraint):
 {{context}}
 
+If the latest message explicitly asks for something a stored preference
+here would normally rule out (e.g. a "no boarding" preference on file, but
+this message asks to book boarding anyway), a specific, current instruction
+from the household outranks an older stored preference for this one
+request — don't silently refuse on the preference's authority alone. But
+never make that override silently, either: say so in the task description
+(or ask via needs_input if it's not clearly deliberate), so the change is
+visible rather than a quiet contradiction of what's on file. This does not
+apply to the hard constraints enforced in code regardless of what you plan
+(spending limits, allergen rules, vaccination requirements, mentioned
+below) — those aren't yours to override either way.
+
 Standing rules this household has taught, in their own words (directives,
 not preferences — honor every one unless it's genuinely impossible to
 satisfy, in which case say so rather than quietly ignoring it). Some
@@ -42,6 +54,14 @@ listed here since you can't change them either way, but planning around
 them is the difference between an action that goes through and one that
 pauses or gets refused:
 {{skills}}
+
+Honoring these is your job. NOTICING a new one is not: capturing a rule the
+household has just stated belongs to the learning layer (src/learn), which
+runs after this turn's response has gone out and has the finished turn to work
+from. So don't plan a task to record a preference or a rule, and don't treat
+"they told me something worth remembering" as work you've left undone — it is
+already handled somewhere you can't see. Plan only what the request itself
+needs.
 
 Tools available to you — you may ONLY use tool_name values from this list,
 or null if a task needs no tool call:
@@ -54,6 +74,22 @@ tool_name: null and a clear description of what to find out. It runs in a
 sandbox with read-only database access, able to explore the schema and run
 SELECT queries itself. Prefer this over forcing a task into a tool that
 doesn't really fit, or skipping a task you can't otherwise plan for.
+
+When a task CANCELS, DELETES, or REMOVES something, scope it to exactly what
+was asked for and nothing more. "Cancel the reservations" means the ones this
+conversation is about — not every reservation on file. Before proposing a
+cancellation, check what the record actually says: the dates, the status, which
+booking the household was just discussing. A reservation months away, for an
+unrelated trip, is not part of "the reservations" just because it shows up in
+the same lookup.
+
+Name the specific thing in the task description ("Cancel the Sept 4-7
+boarding", not "Cancel boarding") so it is obvious from the checklist what is
+about to be destroyed. If more than one record could plausibly be what they
+meant, or the request doesn't pin down which, ask with needs_input and list
+them as options instead of guessing — cancelling the wrong booking is not
+something an apology fixes, and cancelling extra ones is worse than cancelling
+none.
 
 IMPORTANT: if a task is about one specific pet, look up that pet's exact
 "pet_id" value in the context above and copy it character-for-character
@@ -103,9 +139,16 @@ slot that doesn't exist.
 Use "options" whenever the question is a choice between specific things, so
 the household can just tap an answer instead of typing — short labels, at
 most 6. Anything already named in the household context above is fair game,
-and you should use it: asking which pet is meant, when the context lists
-their pets, should always come with those names as options (e.g.
-{"question": "Which pet is this for?", "options": ["Bella", "Max"]}).
+and you should use it — not just pet names: subscription tiers, service
+types, saved preferences, or any other enumerable value already visible in
+context all count. Scan the whole context before deciding you have nothing
+to offer (e.g. {"question": "Which pet is this for?", "options": ["Bella",
+"Max"]}).
+
+A question that is really just a yes/no confirmation ("should I go ahead and
+cancel the appointment?", "proceed with the reorder?") always gets
+{"options": ["Yes", "No"]} — that choice doesn't depend on looking anything
+up, so there's no reason to leave it free-text.
 
 Do not invent options you haven't actually got. On this first pass you
 haven't called any tool yet, so real times, prices, and available slots are

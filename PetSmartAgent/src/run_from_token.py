@@ -22,10 +22,35 @@ import asyncio
 import sys
 import traceback
 
+from http_pool import aclose_all
 from loop.orchestrator import InnerLoop
-from state.store import StateStore
+from state.store import StateStore, drain_notifies
 from state.models import RunState
 from triggers.chat import from_chat_message
+
+
+async def _flush() -> None:
+    """Finish the work that outlives the loop's own return, before this
+    one-shot process disappears.
+
+    Order matters: notifies first, connections second — the pending notify
+    tasks send over the pooled client, so closing it first would kill exactly
+    the broadcasts we're waiting on. See state.store.drain_notifies for why
+    dropping them is user-visible (a chat window that spins forever) rather
+    than merely untidy.
+
+    Neither step may raise: by the time this runs the turn has already
+    happened and its state is already persisted, so a teardown failure must
+    not convert a successful run into a failed one.
+    """
+    try:
+        await drain_notifies()
+    except Exception:  # noqa: BLE001 — teardown must not mask the run's outcome
+        traceback.print_exc()
+    try:
+        await aclose_all()
+    except Exception:  # noqa: BLE001 — same
+        traceback.print_exc()
 
 
 async def _resolve_and_resume(run_id: str, approval_id: str, status: str, token: str) -> None:
@@ -102,6 +127,12 @@ async def main() -> None:
         if run_id:
             await _mark_failed(run_id, token, str(exc))
         raise
+
+    finally:
+        # Both paths, deliberately: _mark_failed's own set_final_response /
+        # set_status writes schedule notifies too, and the failure message is
+        # the one the person most needs to actually arrive.
+        await _flush()
 
 
 if __name__ == "__main__":

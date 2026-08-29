@@ -1,3 +1,4 @@
+import asyncio
 from collections import defaultdict
 
 from mcp_client.client import MCPClient
@@ -26,28 +27,51 @@ async def gather_context(mcp: MCPClient, household_id: str) -> dict:
     this returns is itself evidence (see the Fallback/Evidence/Boundary doc)
     — nothing in it is guessed.
     """
-    pets = await mcp.call_tool("get_household_pets", {"household_id": household_id})
+    # The pet list has to land first — every call below is keyed on a pet_id
+    # it returns. list_skills doesn't depend on it, so the two go together.
+    pets, all_skills = await asyncio.gather(
+        mcp.call_tool("get_household_pets", {"household_id": household_id}),
+        # Tier 1 (doc 03): "loaded once per session, alongside the pet's other
+        # facts... during the Context step." One call for the whole household,
+        # not one per pet — list_skills already returns both household- and
+        # pet-scope rows. These are advisory-only (see the Policy vs Skill
+        # split) — nothing here is enforced by code, so this is genuinely
+        # best-effort, the same way the docs describe it.
+        mcp.call_tool("list_skills", {"household_id": household_id, "status": "active"}),
+    )
 
-    # Tier 1 (doc 03): "loaded once per session, alongside the pet's other
-    # facts... during the Context step." One call for the whole household,
-    # not one per pet — list_skills already returns both household- and
-    # pet-scope rows, and gather_context is already 1+5N calls per run.
-    # These are advisory-only (see the Policy vs Skill split) — nothing
-    # here is enforced by code, so this is genuinely best-effort, the same
-    # way the docs describe it.
-    all_skills = await mcp.call_tool("list_skills", {"household_id": household_id, "status": "active"})
     skills_by_pet = defaultdict(list)
     household_skills = []
     for s in all_skills:
         (skills_by_pet[s["pet_id"]] if s.get("scope") == "pet" else household_skills).append(s)
 
-    pet_contexts = []
-    for pet in pets:
+    # One wave instead of 5N sequential round trips. Every one of these is an
+    # independent read keyed on a different (pet_id, tool) pair, so there is
+    # no ordering between them — and this whole function sits on the critical
+    # path ahead of the first LLM call, so the serialization was pure dead
+    # time (12 round trips for a 2-pet household, 17 for 3).
+    #
+    # Safe to fire concurrently over one MCP session, verified against the SDK
+    # rather than assumed: BaseSession.send_request assigns each request a
+    # monotonic id with no await between read and increment, registers its own
+    # response stream, and a single reader task demuxes replies back by id;
+    # the stdio transport's writer is a single consumer draining one whole
+    # JSON line at a time, so concurrent sends can't interleave on the pipe.
+    # Server-side, FastMCP dispatches each incoming request with start_soon,
+    # so these genuinely run in parallel rather than merely not colliding.
+    async def _pet_bundle(pet: dict) -> dict:
         pet_id = pet["pet_id"]
-        bundle = {"profile": pet}
-        for tool_name in PET_CONTEXT_TOOLS:
-            bundle[tool_name] = await mcp.call_tool(tool_name, {"pet_id": pet_id})
-        bundle["skills"] = skills_by_pet.get(pet_id, [])
-        pet_contexts.append(bundle)
+        results = await asyncio.gather(
+            *(mcp.call_tool(tool_name, {"pet_id": pet_id}) for tool_name in PET_CONTEXT_TOOLS)
+        )
+        return {
+            "profile": pet,
+            **dict(zip(PET_CONTEXT_TOOLS, results)),
+            "skills": skills_by_pet.get(pet_id, []),
+        }
+
+    # gather preserves input order, so pets stay in the household's own order
+    # rather than whichever bundle happened to finish first.
+    pet_contexts = list(await asyncio.gather(*(_pet_bundle(pet) for pet in pets)))
 
     return {"household_id": household_id, "pets": pet_contexts, "skills": household_skills}

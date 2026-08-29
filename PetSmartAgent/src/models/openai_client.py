@@ -1,7 +1,6 @@
 import os
 
-import httpx
-
+from http_pool import get_client
 from models.base import Completion, Message, ModelClient
 
 
@@ -64,55 +63,58 @@ class OpenAIClient(ModelClient):
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
 
-        async with httpx.AsyncClient(timeout=180.0) as client:
-            res = await client.post(
-                "https://api.openai.com/v1/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json=payload,
+        # Pooled, not per-call: a fresh client here meant a fresh TCP+TLS
+        # handshake to api.openai.com on every single LLM call, and a run
+        # makes dozens (44 on one measured run). See http_pool.
+        client = get_client("openai", timeout=180.0)
+        res = await client.post(
+            "https://api.openai.com/v1/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            json=payload,
+        )
+        if res.status_code != 200:
+            # Surface the API's own `param` field — it names the exact
+            # offending parameter, which is the difference between a
+            # five-second fix and an afternoon.
+            detail = ""
+            try:
+                err = res.json().get("error", {})
+                detail = f" (param={err.get('param')}) {err.get('message')}"
+            except Exception:  # noqa: BLE001 — a non-JSON error body is still worth reporting
+                detail = f" {res.text[:500]}"
+            raise RuntimeError(f"OpenAI {self.model} returned {res.status_code}:{detail}")
+
+        data = res.json()
+        choice = data["choices"][0]
+        content = choice["message"]["content"]
+
+        # A reasoning model spends `completion_tokens` on hidden reasoning
+        # before it writes anything. If the cap is hit during that phase
+        # the call still 200s, but `content` comes back empty — which
+        # would otherwise surface downstream as a confusing JSON parse
+        # error rather than "you capped it too low".
+        usage = data.get("usage", {}) or {}
+        prompt_details = usage.get("prompt_tokens_details") or {}
+        reasoning = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+
+        if choice.get("finish_reason") == "length" and not (content or "").strip():
+            raise RuntimeError(
+                f"OpenAI {self.model} hit max_completion_tokens "
+                f"({self.max_completion_tokens}) before emitting any content "
+                f"(reasoning_tokens={reasoning}). Raise or remove the cap."
             )
-            if res.status_code != 200:
-                # Surface the API's own `param` field — it names the exact
-                # offending parameter, which is the difference between a
-                # five-second fix and an afternoon.
-                detail = ""
-                try:
-                    err = res.json().get("error", {})
-                    detail = f" (param={err.get('param')}) {err.get('message')}"
-                except Exception:  # noqa: BLE001 — a non-JSON error body is still worth reporting
-                    detail = f" {res.text[:500]}"
-                raise RuntimeError(f"OpenAI {self.model} returned {res.status_code}:{detail}")
-
-            data = res.json()
-            choice = data["choices"][0]
-            content = choice["message"]["content"]
-
-            # A reasoning model spends `completion_tokens` on hidden reasoning
-            # before it writes anything. If the cap is hit during that phase
-            # the call still 200s, but `content` comes back empty — which
-            # would otherwise surface downstream as a confusing JSON parse
-            # error rather than "you capped it too low".
-            usage = data.get("usage", {}) or {}
-            prompt_details = usage.get("prompt_tokens_details") or {}
-            reasoning = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
-
-            if choice.get("finish_reason") == "length" and not (content or "").strip():
-                raise RuntimeError(
-                    f"OpenAI {self.model} hit max_completion_tokens "
-                    f"({self.max_completion_tokens}) before emitting any content "
-                    f"(reasoning_tokens={reasoning}). Raise or remove the cap."
-                )
-            return Completion(
-                text=content,
-                prompt_tokens=usage.get("prompt_tokens"),
-                completion_tokens=usage.get("completion_tokens"),
-                reasoning_tokens=reasoning,
-                # Verified live rather than assumed: this endpoint's cache is
-                # a whole-request match (a later request whose message array
-                # extends a prior one verbatim), not the partial/block-level
-                # prefix caching real OpenAI documents — see loop/plan.py.
-                # cache_write_tokens is reported alongside cached_tokens on
-                # every call; when a call is a cache hit, cache_write_tokens
-                # comes back 0 and cached_tokens carries the reused count.
-                cached_tokens=prompt_details.get("cached_tokens"),
-                cache_write_tokens=prompt_details.get("cache_write_tokens"),
-            )
+        return Completion(
+            text=content,
+            prompt_tokens=usage.get("prompt_tokens"),
+            completion_tokens=usage.get("completion_tokens"),
+            reasoning_tokens=reasoning,
+            # Verified live rather than assumed: this endpoint's cache is
+            # a whole-request match (a later request whose message array
+            # extends a prior one verbatim), not the partial/block-level
+            # prefix caching real OpenAI documents — see loop/plan.py.
+            # cache_write_tokens is reported alongside cached_tokens on
+            # every call; when a call is a cache hit, cache_write_tokens
+            # comes back 0 and cached_tokens carries the reused count.
+            cached_tokens=prompt_details.get("cached_tokens"),
+            cache_write_tokens=prompt_details.get("cache_write_tokens"),
+        )

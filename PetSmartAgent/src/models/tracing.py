@@ -35,7 +35,9 @@ if TYPE_CHECKING:
 # recognize. Anything unlisted traces under its own task name rather than
 # being dropped — an unexpected label beats an untraced call.
 _STAGE_BY_TASK = {
-    "route_request": "route",
+    # No route_request task exists any more (see config/models.yaml), but the
+    # mapping stays: agent.llm_calls still holds historic rows recorded under
+    # stage "route", and keeping this makes the label's origin findable.
     "plan_tasks": "plan",
     "plan_tasks_hard": "plan",
     "answer_question": "answer",
@@ -53,16 +55,23 @@ class TraceContext:
     run_id: str
     store: "StateStore"
     iteration: int = 0
-    # (iteration, task_name) -> how many times we've seen it. Used only to
+    # (iteration, base stage) -> how many times we've seen it. Used only to
     # tell a plan retry from the plan call that preceded it: plan.py fires a
-    # second call with the same task name in the same iteration when the
-    # model returns an empty task list, and the audit page should show that
-    # as a retry rather than as two indistinguishable plan calls.
+    # second call in the same iteration when the model returns an empty task
+    # list, and the audit page should show that as a retry rather than as two
+    # indistinguishable plan calls.
+    #
+    # Keyed on the BASE STAGE, not task_name, specifically because the retry
+    # no longer runs on the same tier as the call it follows — plan.py sends
+    # it to "plan_tasks" even when the first attempt used "plan_tasks_hard"
+    # (see the measurement in the comment there). Keying on task_name made
+    # those two different keys, so the retry silently stopped being labelled
+    # plan_retry on exactly the complex requests where it costs the most.
     _calls: Counter = field(default_factory=Counter)
 
     def stage_for(self, task_name: str) -> str:
         base = _STAGE_BY_TASK.get(task_name, task_name)
-        key = (self.iteration, task_name)
+        key = (self.iteration, base)
         self._calls[key] += 1
         if self._calls[key] > 1 and base == "plan":
             return "plan_retry"

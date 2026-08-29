@@ -182,6 +182,24 @@ async def cancel_reservation(reservation_id: str, user: CurrentUser = Depends(ge
     if str(existing["household_id"]) != user.household_id:
         raise ApiError(403, "Not authorized for this reservation")
 
+    # Held for a human every time — cancelling frees the suite/date inventory
+    # below, so it is not undone by re-running it. Must be BEFORE the
+    # mutation, same ordering rule as hold_reservation: if this raises
+    # PendingApproval, _execute_cancel_reservation never runs and nothing is
+    # released. See gateway._DESTRUCTIVE_TOOLS.
+    await gateway.gate_action(
+        household_id=str(existing["household_id"]),
+        tool_name="cancel_boarding_hold",
+        tool_input={"reservation_id": reservation_id},
+    )
+    return await _execute_cancel_reservation({"reservation_id": reservation_id})
+
+
+async def _execute_cancel_reservation(tool_input: dict) -> dict:
+    """The real mutation, standalone so the gateway can run it later once a
+    human approves a held cancellation — same pattern as
+    _execute_hold_reservation above."""
+    reservation_id = tool_input["reservation_id"]
     async with db.transaction() as conn:
         r = await conn.fetchrow(
             """
@@ -203,3 +221,6 @@ async def cancel_reservation(reservation_id: str, user: CurrentUser = Depends(ge
             r["check_out_date"],
         )
         return dict(r)
+
+
+gateway.register_executor("cancel_boarding_hold", _execute_cancel_reservation)

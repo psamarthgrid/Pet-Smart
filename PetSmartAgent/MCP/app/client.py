@@ -24,14 +24,42 @@ def _auth_headers() -> dict:
     return {"Authorization": f"Bearer {token}"} if token else {}
 
 
+_client: httpx.AsyncClient | None = None
+
+
+def _pooled_client() -> httpx.AsyncClient:
+    """One client for this MCP server process, not one per request.
+
+    Every tool call through tool_helper.logged_tool makes TWO calls in here
+    (the tool's own data fetch, plus its event_log write), and the inner
+    loop's gather_context alone fires 12-17 tool calls before planning even
+    starts — so a fresh connection per request was paying a TCP handshake
+    dozens of times per run.
+
+    Created lazily rather than at import time because an httpx.AsyncClient
+    binds to the running event loop, and this module is imported long before
+    mcp.run() starts one. Deliberately not closed anywhere: this process is
+    the MCP server, and it lives exactly as long as the stdio session that
+    spawned it — when the inner loop's MCPClient exits, the whole process
+    goes away and its sockets with it.
+
+    Not a src/http_pool import: MCP is a separate deployable with its own
+    venv (see Dockerfile.agent) and cannot import from src/.
+    """
+    global _client
+    if _client is None or _client.is_closed:
+        _client = httpx.AsyncClient(base_url=_base_url(), timeout=30.0)
+    return _client
+
+
 async def _request(method: str, path: str, *, params: dict | None = None, json: dict | None = None):
-    async with httpx.AsyncClient(base_url=_base_url(), timeout=30.0) as client:
-        res = await client.request(method, path, params=_clean(params), headers=_auth_headers(), json=json)
-        data = res.json() if res.content else None
-        if res.is_error:
-            message = data.get("error") if isinstance(data, dict) else res.text
-            raise RuntimeError(f"{method} {path} failed ({res.status_code}): {message}")
-        return data
+    client = _pooled_client()
+    res = await client.request(method, path, params=_clean(params), headers=_auth_headers(), json=json)
+    data = res.json() if res.content else None
+    if res.is_error:
+        message = data.get("error") if isinstance(data, dict) else res.text
+        raise RuntimeError(f"{method} {path} failed ({res.status_code}): {message}")
+    return data
 
 
 class api:

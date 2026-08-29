@@ -46,10 +46,12 @@ def answerable_context(context: dict) -> dict:
 async def answer(goal: Goal, run: RunState, router: ModelRouter) -> dict:
     """Returns {"answered": bool, "response": str, "reason": str}.
 
-    Only ever called when triage classified the request as a pure question
-    (see loop/plan.route and prompts/routing.md), so nothing here can change
-    state — there is no tool call in this path at all, which is what makes it
-    safe to answer without the gateway being involved.
+    Only ever called when triage read the request as a pure question (see
+    loop/triage.looks_like_question), so nothing here can change state — there
+    is no tool call in this path at all, which is what makes it safe to answer
+    without the gateway being involved. Note that triage is a heuristic, so a
+    misread request can land here; this stage declining (`answered: false`) is
+    exactly how that recovers, and costs one call.
     """
     question = latest_message(run.context) or goal.text
 

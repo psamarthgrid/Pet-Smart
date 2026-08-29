@@ -1,12 +1,14 @@
 import json
 import sys
 
+from learn import learn
 from loop import goal as goal_stage
 from loop.act import _attempt_key, act
 from loop.answer import answer
 from loop.context import gather_context
 from loop.observe import observe
-from loop.plan import _is_question, plan, route
+from loop.plan import latest_message, plan
+from loop.triage import looks_like_question
 from loop.summarize import summarize
 from mcp_client.client import MCPClient
 from models.router import ModelRouter
@@ -21,7 +23,14 @@ from triggers.base import Trigger
 # Plan/Act/Observe passes one run can take before it's forced to wrap up
 # with whatever it has, so a model that keeps finding "one more thing" can't
 # turn one request into an unbounded bill. See src/INNER_LOOP.md.
-MAX_PLAN_ITERATIONS = 8
+#
+# 5, down from 8. Realistic runs exit at 1-2 passes via _all_already_attempted
+# below, so this is tail-risk trimming, not a p50 change: the measured
+# pathological case (8 passes, 25 LLM calls, 56s) is capped near half that now.
+# Not lower than 5 — a legitimate lookup -> choose -> book -> confirm chain
+# needs 3-4, and every needs_input pause consumes one of them. It also bounds
+# hard-tier spend, since plan._tier_for_iteration escalates from pass 2.
+MAX_PLAN_ITERATIONS = 5
 
 
 def _normalize_description(text: str) -> str:
@@ -39,8 +48,35 @@ _DIGEST_PREVIEW_ITEMS = 10
 # groomer_name are both listed so an availability row reads "9:30 AM, Jamie R."
 # rather than just a time — a "which groomer?" question needs the name to
 # offer, and the only alternative on the row is a raw UUID.
-_LABEL_FIELDS = ("name", "description", "title", "slot_start", "groomer_name", "message")
-_MAX_LABELS = 2
+#
+# The second group (status onward) exists because of a real failure: a boarding
+# reservation row carries none of the first six keys, so _item_digest fell
+# through to "*_id fields only" and the planner was shown five of Bella's
+# existing reservations as nothing but UUIDs — no status, no dates, no tier. It
+# could not have known they were live bookings, when they ran, or which to
+# cancel. `status` leads that group because "is this thing actually active?" is
+# the most decision-relevant fact on any row, and it reads usefully on
+# availability rows too ("available"/"held").
+_LABEL_FIELDS = (
+    "name",
+    "description",
+    "title",
+    "slot_start",
+    "groomer_name",
+    "message",
+    "status",
+    "check_in_date",
+    "check_out_date",
+    "tier",
+    "package_name",
+    "suite_name",
+)
+# 4, up from 2. A reservation needs status + both dates + tier before it is
+# distinguishable from any other reservation; two labels cannot carry that.
+# Prompt cost is a few tokens per row and no longer a latency lever (input
+# processing is a small fraction of a call on the hosted path), whereas a row
+# the planner cannot identify costs a whole wrong decision.
+_MAX_LABELS = 4
 
 
 _MAX_QA_PAIRS = 5
@@ -181,7 +217,21 @@ def _all_already_attempted(proposed: list[dict], existing_tasks) -> bool:
 
     Neither one is a substitute for Plan proactively asking a question when
     it's genuinely missing information (see needs_input in plan.py) — this
-    stays a safety net for when it doesn't, not the primary fix."""
+    stays a safety net for when it doesn't, not the primary fix.
+
+    IMPORTANT: `existing_tasks` must be only the tasks created during the
+    CURRENT entry, not every task on the run. See the caller — this function
+    cannot enforce that itself, and getting it wrong silently breaks
+    follow-up requests. A real failure it caused: a run booked boarding for
+    both pets, the household then said "the trip got cancelled, can you
+    cancel the reservations?", and Plan correctly proposed re-reading each
+    pet's reservations as step 1 to get the ids it needed to cancel. Those
+    exact lookups had already run — successfully — during the booking turn,
+    so every proposed task matched, this returned True on the new turn's very
+    first pass, and the run broke before add_task and summarized from stale
+    results. The reply restated the bookings as if nothing had been asked.
+    Re-reading state is the correct opening move for a new request; only
+    re-proposing it *within one entry that already did it* is spinning."""
     finished = [t for t in existing_tasks if t.status in ("failed", "done", "skipped")]
     attempted_descriptions = {_normalize_description(t.description) for t in finished}
     attempted_keys = {key for key in (_attempt_key(t.tool_name, t.tool_input) for t in finished) if key is not None}
@@ -250,7 +300,7 @@ class InnerLoop:
             pet_ids = [p["profile"]["pet_id"] for p in context["pets"]]
             identity = IdentityScope(g.household_id, pet_ids)
 
-            await self._loop_body(g, run, mcp, identity, tools)
+            await self._run_turn(g, run, mcp, identity, tools)
 
         return run
 
@@ -277,7 +327,7 @@ class InnerLoop:
             pet_ids = [p["profile"]["pet_id"] for p in context["pets"]]
             identity = IdentityScope(g.household_id, pet_ids)
 
-            await self._loop_body(g, run, mcp, identity, tools)
+            await self._run_turn(g, run, mcp, identity, tools)
 
         return run
 
@@ -300,16 +350,42 @@ class InnerLoop:
         # directly and the transcript must not depend on the entry point.
         # follow_up_messages stays as-is: the loop reads it for planning
         # context, this is the renderable history.
-        await store.create_message(run_id, role="user", content=new_message)
+        recorded = await store.create_message(run_id, role="user", content=new_message)
+        message_id = (recorded or {}).get("message_id")
+        # Remembered so a later supersede can cite the turn that caused it (see
+        # RunState.supersede_goal). Underscore-prefixed by the same convention
+        # as _activity, which loop/answer.answerable_context already strips
+        # from prompts, so it can't read as a household fact.
+        await run.set_context({**run.context, "_latest_message_id": message_id})
 
         # If Plan paused this run asking a question, the household's own
         # follow-up message here IS the answer — there is no separate
         # "answer" endpoint (see the agent_questions migration's docstring).
         # Resolve it before flipping status back, same ordering as the
         # awaiting_approval branch below.
+        #
+        # This branch is also what keeps agent.goals honest: answering a
+        # question is NOT a new ask, so no goal is created for it. Before goals
+        # existed the two were indistinguishable — both just appended to
+        # follow_up_messages — which is why planning_base.md needs two
+        # paragraphs explaining that a reply like "Bella" or "Gold Stay" is an
+        # answer rather than a standalone request. A one-word reply becoming
+        # its own permanently-open "goal" would be far worse than that prompt
+        # workaround.
         if run.pending_questions:
-            for question in run.pending_questions:
-                await run.answer_question(question.question_id, new_message)
+            # Exactly one question is ever open at a time by design
+            # (planning_base.md's "ask about ONE thing at a time"), so this
+            # normally has one entry — but answering every pending question
+            # with the same free-text reply would be a silent misattribution
+            # if that invariant were ever loosened. Resolve only the one
+            # actually being replied to: the most recently asked.
+            latest = max(run.pending_questions, key=lambda q: q.requested_at or "")
+            await run.answer_question(latest.question_id, new_message)
+        else:
+            # A genuinely new request in an existing conversation. Recorded as
+            # its own goal so it can be worked, judged and reported
+            # independently of whatever the run started out doing.
+            await run.add_goal(new_message, origin="follow_up", message_id=message_id)
 
         if run.status in ("completed", "failed", "awaiting_input"):
             await run.set_status("running")
@@ -319,7 +395,7 @@ class InnerLoop:
             tools = await mcp.list_tools()
             pet_ids = [p["profile"]["pet_id"] for p in run.context["pets"]]
             identity = IdentityScope(run.household_id, pet_ids)
-            await self._loop_body(g, run, mcp, identity, tools)
+            await self._run_turn(g, run, mcp, identity, tools)
 
         return run
 
@@ -354,13 +430,39 @@ class InnerLoop:
             tools = await mcp.list_tools()
             pet_ids = [p["profile"]["pet_id"] for p in run.context["pets"]]
             identity = IdentityScope(run.household_id, pet_ids)
-            await self._loop_body(g, run, mcp, identity, tools)
+            await self._run_turn(g, run, mcp, identity, tools)
 
         return run
 
     # --- internal ---------------------------------------------------------
 
-    async def _try_answer_from_context(self, g, run: RunState, routing: dict) -> bool:
+    async def _run_turn(self, g, run: RunState, mcp: MCPClient, identity: IdentityScope, tools: list[dict]) -> None:
+        """One turn: the agent layer, then the learning layer.
+
+        Learning runs AFTER _loop_body, which has already set final_response
+        and status — so it never adds latency to the reply — and in a
+        `finally`, so a turn that dies mid-flight still keeps what the person
+        said. That second part is not hypothetical: run 065621f4 crashed on a
+        provider 500 in Observe, and with the call sitting after the body
+        instead of around it, the rule stated in that message was dropped on
+        the floor. learn() swallows its own failures (see its docstring), so
+        this can never turn a failed turn into a different failure.
+        """
+        try:
+            await self._loop_body(g, run, mcp, identity, tools)
+        finally:
+            await learn(run, mcp, identity, self.router)
+            # One line per entry, so duplicate suppression is visible without a
+            # schema change. Here rather than at the end of _loop_body because
+            # that has three early returns (answered from context, awaiting
+            # approval, awaiting an answer) and the paused ones are exactly the
+            # entries worth seeing the counts for. `invalidated` above zero is
+            # the signal that a write correctly forced later reads back onto
+            # the wire — see loop/tool_gate.py.
+            print(f"[tool-gate] {mcp.gate_stats()}", file=sys.stderr)
+
+
+    async def _try_answer_from_context(self, g, run: RunState, is_question: bool) -> bool:
         """A pure question gets answered from the context already gathered,
         with no Plan, no Act and no tool call at all. Returns True if it was
         answered and the run is finished.
@@ -376,7 +478,7 @@ class InnerLoop:
         gate. If triage ever misclassifies a real request as a question, the
         cost is a wrong-shaped reply, never an unauthorized action.
         """
-        if not _is_question(routing):
+        if not is_question:
             return False
 
         await run.set_activity("Looking that up in what I already know...")
@@ -394,19 +496,21 @@ class InnerLoop:
 
     async def _loop_body(self, g, run: RunState, mcp: MCPClient, identity: IdentityScope, tools: list[dict]) -> None:
         tool_schemas = {t["name"]: t["input_schema"] for t in tools}
-        # Act reuses an identical read-only result from earlier in the run
-        # rather than calling twice; it needs the risk class to know which
-        # tools are safe to treat that way. See act._prior_read_only_result.
+        # For Observe only. Duplicate suppression used to need this too, but
+        # that moved behind MCPClient.call_tool, which reads each tool's risk
+        # class and capability straight off list_tools — see loop/tool_gate.py.
+        # What's left is observe._changes_made's need to be told, as data, how
+        # much of a goal's completed work actually changed anything.
         risk_classes = {t["name"]: t.get("risk_class") for t in tools}
 
-        # Once per entry, not once per iteration. Routing reads only the goal
-        # and the live follow-up message, neither of which changes between
-        # iterations — traces measured 8 identical route calls costing 14-17s
-        # on a single run. See loop/plan.route.
-        await run.set_activity("Working out what you're asking for...")
-        routing = await route(g, run.context, self.router)
+        # Was an LLM call (route(), prompts/routing.md) until it was measured:
+        # 3.4s on 100% of turns, 0 reasoning tokens, and a "complexity" verdict
+        # that contradicted itself on identical text. Now a local heuristic —
+        # see loop/triage for why that trade is sound, and plan._tier_for_iteration
+        # for what replaced the complexity half of it.
+        is_question = looks_like_question(latest_message(run.context) or g.text)
 
-        if await self._try_answer_from_context(g, run, routing):
+        if await self._try_answer_from_context(g, run, is_question):
             return
 
         # Grows across iterations of THIS entry only (see loop/plan.plan's
@@ -417,6 +521,21 @@ class InnerLoop:
         # means context changed, so nothing here would be a valid prefix of
         # what comes next anyway.
         conversation: list | None = None
+        # The ask this entry is working on. New tasks are tagged with it, and
+        # it's what the spin-detector below compares against — so a brand-new
+        # request is never judged against work done for an earlier one (the bug
+        # in _all_already_attempted's docstring: "the trip got cancelled, can
+        # you cancel the reservations?" answered with a restatement of the
+        # bookings, because the same lookups had already succeeded for the
+        # booking turn).
+        #
+        # The newest open goal, because that's the live ask — continue_run
+        # records one goal per genuinely-new message, so there is normally
+        # exactly one open. None for a run created before agent.goals existed,
+        # in which case tasks stay untagged and the guard falls back to
+        # entry-scoping, which is still an improvement on run-scoping.
+        active_goal = run.open_goals[-1] if run.open_goals else None
+        prior_entry_task_ids = {t.task_id for t in run.tasks}
         # Observe's own read-out of the last batch. Observe is the only stage
         # that sees full tool results (loop/observe.py), and its notes used to
         # be dropped on the floor here — so its reading of "these lookups came
@@ -434,7 +553,8 @@ class InnerLoop:
                 existing,
                 tools,
                 self.router,
-                routing=routing,
+                iteration=iteration,
+                is_question=is_question,
                 conversation=conversation,
                 observe_notes=observe_notes,
                 answered_questions=_answered_questions(run),
@@ -453,7 +573,13 @@ class InnerLoop:
             # of blindly re-proposing, that's strictly better than giving up
             # silently — let it through to the pause below rather than
             # breaking here.
-            if proposed and _all_already_attempted(proposed, run.tasks) and not needs_input:
+            # Scope by goal when we have one (precise: work done for THIS ask),
+            # falling back to entry-scoping when we don't.
+            if active_goal:
+                comparable = run.tasks_for_goal(active_goal.goal_id)
+            else:
+                comparable = [t for t in run.tasks if t.task_id not in prior_entry_task_ids]
+            if proposed and _all_already_attempted(proposed, comparable) and not needs_input:
                 await run.set_activity("That approach isn't working — wrapping up.")
                 break
 
@@ -476,6 +602,7 @@ class InnerLoop:
                     tool_name=p.get("tool_name"),
                     tool_input=p.get("tool_input") or {},
                     pet_id=pet_id,
+                    goal_id=active_goal.goal_id if active_goal else None,
                 )
                 new_tasks.append(task)
 
@@ -493,7 +620,7 @@ class InnerLoop:
                 acted = []
                 for task in pending:
                     await run.set_activity(f"Working on: {task.description}")
-                    await act(run, task, mcp, identity, self.sandbox, tool_schemas, risk_classes)
+                    await act(run, task, mcp, identity, self.sandbox, tool_schemas)
                     acted.append(task)
 
                 if run.awaiting_approval_tasks:
@@ -504,7 +631,11 @@ class InnerLoop:
                     return
 
                 await run.set_activity("Checking whether that actually worked...")
-                obs = await observe(g, run, acted, self.router)
+                # risk_classes so Observe can be told, as data, how much of a
+                # goal's completed work actually changed anything — it was
+                # measured calling "get us ready for the trip" satisfied on the
+                # strength of 20 read-only lookups. See observe._changes_made.
+                obs = await observe(g, run, acted, self.router, risk_classes=risk_classes)
             else:
                 # Nothing was actionable this iteration — the whole pass was
                 # Plan asking a question. Nothing to Act on or Observe.
@@ -524,10 +655,44 @@ class InnerLoop:
 
             for nt in obs.get("new_tasks", []):
                 await run.add_task(
-                    nt["description"], tool_name=nt.get("tool_name"), tool_input=nt.get("tool_input") or {}, pet_id=nt.get("pet_id")
+                    nt["description"],
+                    tool_name=nt.get("tool_name"),
+                    tool_input=nt.get("tool_input") or {},
+                    pet_id=nt.get("pet_id"),
+                    goal_id=active_goal.goal_id if active_goal else None,
                 )
 
+            # Observe's per-goal verdicts. Already filtered by
+            # normalize_goal_updates (unknown goal, missing citation, invented
+            # status all dropped there), and RunState checks each one again
+            # before it writes — mark_goal_satisfied refuses without completed
+            # work, supersede_goal refuses without a message to cite. Two
+            # layers on purpose: this is the path by which an ask could
+            # otherwise disappear without the household knowing.
+            for update in obs.get("goal_updates", []):
+                if update["status"] == "satisfied":
+                    await run.mark_goal_satisfied(update["goal_id"])
+                else:
+                    await run.supersede_goal(
+                        update["goal_id"],
+                        message_id=run.context.get("_latest_message_id"),
+                        reason=update["reason"],
+                    )
+
             if obs.get("satisfied") and not run.pending_tasks:
+                # The live ask is done as far as Observe can tell. Close it
+                # explicitly so the run doesn't end with a goal still reading
+                # "open" and get reported as unfinished — but only via
+                # mark_goal_satisfied, which refuses if there's no completed
+                # work to point at.
+                #
+                # Status is re-read from run.goals rather than off active_goal:
+                # that's a snapshot taken before the loop, and a goal_updates
+                # entry above may already have closed it.
+                if active_goal and any(
+                    g.goal_id == active_goal.goal_id and g.status == "open" for g in run.goals
+                ):
+                    await run.mark_goal_satisfied(active_goal.goal_id)
                 break
 
         await run.set_activity("Putting together a response...")

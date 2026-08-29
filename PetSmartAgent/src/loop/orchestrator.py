@@ -292,7 +292,7 @@ class InnerLoop:
 
         await run.set_activity("Looking up your household and pets...")
 
-        async with MCPClient(access_token=access_token) as mcp:
+        async with MCPClient(access_token=access_token, household_id=g.household_id) as mcp:
             tools = await mcp.list_tools()
             context = await gather_context(mcp, g.household_id)
             await run.set_context(context)
@@ -319,7 +319,7 @@ class InnerLoop:
 
         await run.set_activity("Looking up your household and pets...")
 
-        async with MCPClient(access_token=access_token) as mcp:
+        async with MCPClient(access_token=access_token, household_id=g.household_id) as mcp:
             tools = await mcp.list_tools()
             context = await gather_context(mcp, g.household_id)
             await run.set_context(context)
@@ -391,7 +391,7 @@ class InnerLoop:
             await run.set_status("running")
         await run.set_activity("Reading your follow-up...")
 
-        async with MCPClient(access_token=access_token) as mcp:
+        async with MCPClient(access_token=access_token, household_id=run.household_id) as mcp:
             tools = await mcp.list_tools()
             pet_ids = [p["profile"]["pet_id"] for p in run.context["pets"]]
             identity = IdentityScope(run.household_id, pet_ids)
@@ -426,7 +426,7 @@ class InnerLoop:
         await run.set_status("running")
         await run.set_activity("Picking back up after your decision...")
 
-        async with MCPClient(access_token=access_token) as mcp:
+        async with MCPClient(access_token=access_token, household_id=run.household_id) as mcp:
             tools = await mcp.list_tools()
             pet_ids = [p["profile"]["pet_id"] for p in run.context["pets"]]
             identity = IdentityScope(run.household_id, pet_ids)

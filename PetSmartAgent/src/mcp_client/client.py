@@ -8,6 +8,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from config.settings import mcp_api_base_url, mcp_server_command
+from loop import context_cache
 from loop.tool_gate import INVALIDATE_ALL, ToolGate, attempt_key
 
 
@@ -39,10 +40,15 @@ class MCPClient:
             result = await mcp.call_tool("get_pet_allergies", {"pet_id": "..."})
     """
 
-    def __init__(self, access_token: str | None = None):
+    def __init__(self, access_token: str | None = None, household_id: str | None = None):
         self._stack = AsyncExitStack()
         self._session: ClientSession | None = None
         self._access_token = access_token
+        # Only used to tell the context cache WHOSE snapshot a write just
+        # invalidated. Never an authorization input — the token is what scopes
+        # every call, server-side. Optional so cli.py and tests can build a
+        # client without one; see context_cache.on_write for what that costs.
+        self._household_id = household_id
         self._gate = ToolGate()
         # name -> {"risk_class": ..., "capability": ...}, populated by
         # list_tools() (which every loop entry point calls) or lazily on the
@@ -172,3 +178,7 @@ class MCPClient:
         if dirty:
             scope = "every cached read" if dirty == INVALIDATE_ALL else ", ".join(sorted(dirty))
             print(f"[tool-gate] {name} changed things — invalidating {scope}", file=sys.stderr)
+            # The same write that dirties this run's cached reads can also
+            # dirty the household's cached Context snapshot, which outlives
+            # this client. One capability map drives both.
+            context_cache.on_write(self._household_id, dirty)

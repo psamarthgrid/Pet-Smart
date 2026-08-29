@@ -1,6 +1,8 @@
 import asyncio
+import sys
 from collections import defaultdict
 
+from loop import context_cache
 from mcp_client.client import MCPClient
 
 # The representative set of read tools pulled for every pet, every run —
@@ -27,6 +29,17 @@ async def gather_context(mcp: MCPClient, household_id: str) -> dict:
     this returns is itself evidence (see the Fallback/Evidence/Boundary doc)
     — nothing in it is guessed.
     """
+    # A snapshot this household took moments ago, if one is still valid. Worth
+    # having only because the agent is now a long-running process: under the
+    # old container-per-message model every run started with an empty world.
+    # The cache invalidates itself on any write that touches what this
+    # function reads, so a run that books something never plans against a
+    # snapshot taken before it. See loop/context_cache.py.
+    cached = context_cache.get(household_id)
+    if cached is not None:
+        print(f"[context-cache] reusing snapshot for {household_id}", file=sys.stderr)
+        return cached
+
     # The pet list has to land first — every call below is keyed on a pet_id
     # it returns. list_skills doesn't depend on it, so the two go together.
     pets, all_skills = await asyncio.gather(
@@ -74,4 +87,6 @@ async def gather_context(mcp: MCPClient, household_id: str) -> dict:
     # rather than whichever bundle happened to finish first.
     pet_contexts = list(await asyncio.gather(*(_pet_bundle(pet) for pet in pets)))
 
-    return {"household_id": household_id, "pets": pet_contexts, "skills": household_skills}
+    context = {"household_id": household_id, "pets": pet_contexts, "skills": household_skills}
+    context_cache.put(household_id, context)
+    return context

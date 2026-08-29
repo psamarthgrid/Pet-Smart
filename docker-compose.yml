@@ -1,0 +1,210 @@
+# The whole stack, one command — replacing four hand-started processes plus a
+# `docker run` per chat message (QUICKSTART.md).
+#
+#   docker compose up --build
+#
+# Deliberately separate from PetSmartAgent/MemorySetup/docker-compose.yml,
+# which owns Postgres for local schema work; that separation already existed
+# and is kept. This file brings its own `db` on a different published port so
+# the two can coexist without fighting over 5442.
+#
+# ## The network split is the security boundary
+#
+# `agent` sits on `internal` only. It has no published port, so nothing
+# outside the compose network can drive it, and APIs reaches it by service
+# name. `web` sits on `edge` only and talks to `api` through the browser (the
+# browser is outside compose entirely — see Dockerfile.web on why
+# VITE_API_BASE must be a host address).
+#
+# Two API listeners, one image, differing only by whether auth.router is
+# mounted (app/main.py). `api-agent` (:4001, no auth.router) is what MCP's
+# tool calls go through. `api` (:4000) additionally serves POST /auth/login
+# for the frontend.
+#
+# KNOWN GAP, recorded rather than implied: `agent` still points API_BASE_URL
+# at `api:4000`, the listener that HAS auth.router, so a credential reaching
+# the agent's context could still be used to log in and mint a human-actor
+# token. Pointing it at api-agent:4001 closes that structurally — the route
+# would not exist — but cannot be done until ws_manager is cross-process:
+# ws_manager._connections is a per-process dict and the browser connects to
+# :4000, so notifies arriving at :4001 would land in a process with an empty
+# registry and live WebSocket updates would die silently. That work is the
+# next phase; do not repoint this without it.
+
+name: pet-family
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-petfamily}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-petfamily_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-pet_family_memory}
+    ports:
+      - "${POSTGRES_PORT:-5443}:5432"
+    volumes:
+      - pet_family_data:/var/lib/postgresql/data
+      # Runs once, alphabetically, only against a fresh (empty) volume.
+      - ./PetSmartAgent/MemorySetup/sql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-petfamily} -d ${POSTGRES_DB:-pet_family_memory}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      # A fresh volume runs every file in sql/ — twelve schema files plus nine
+      # seed files — before Postgres accepts outside connections. Failures
+      # during start_period don't count toward `retries`, so without this the
+      # very first `up` on a clean volume marks db unhealthy and every
+      # dependent service refuses to start.
+      start_period: 120s
+    networks: [internal]
+
+  # Runs once and exits. A fresh volume gets sql/001-012 from postgres's own
+  # init hook, which is only the Alembic baseline — everything after it
+  # (skills, agent.goals, llm_calls, messages, questions) exists solely as a
+  # revision. Without this, the stack starts and then fails at the first goal
+  # insert. See Dockerfile.migrate.
+  migrate:
+    build:
+      context: ./PetSmartAgent
+      dockerfile: Dockerfile.migrate
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGUSER: ${POSTGRES_USER:-petfamily}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-petfamily_dev_password}
+      PGDATABASE: ${POSTGRES_DB:-pet_family_memory}
+      # Required, not optional: the ac3dbabb0e93 revision creates the
+      # petfamily_sandbox_ro login role and reads this password with
+      # os.environ[...], so a blank value fails the whole upgrade with a
+      # KeyError rather than skipping that one step.
+      SANDBOX_DB_RO_PASSWORD: ${SANDBOX_DB_RO_PASSWORD:?set SANDBOX_DB_RO_PASSWORD in .env}
+    depends_on:
+      db: {condition: service_healthy}
+    restart: on-failure
+    networks: [internal]
+
+  api:
+    build:
+      context: ./PetSmartAgent
+      dockerfile: Dockerfile.api
+    command: ["run.py"]
+    restart: unless-stopped
+    environment: &api_env
+      API_PORT: "4000"
+      AGENT_API_PORT: "4001"
+      PGHOST: db
+      PGPORT: "5432"
+      PGUSER: ${POSTGRES_USER:-petfamily}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-petfamily_dev_password}
+      PGDATABASE: ${POSTGRES_DB:-pet_family_memory}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      # Where this listener hands turns to the agent. Only `api` actually
+      # dispatches, but both listeners mount agent_runs.router, so both need
+      # it defined rather than defaulting to a localhost that isn't there.
+      AGENT_SERVICE_URL: http://agent:4002
+      AGENT_DISPATCH_KEY: ${AGENT_DISPATCH_KEY:?set AGENT_DISPATCH_KEY in .env}
+    ports:
+      - "4000:4000"
+    depends_on:
+      db: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://localhost:4000/health')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [internal, edge]
+
+  api-agent:
+    build:
+      context: ./PetSmartAgent
+      dockerfile: Dockerfile.api
+    command: ["run_agent.py"]
+    restart: unless-stopped
+    environment: *api_env
+    # No published port: this listener exists for MCP's tool calls, which come
+    # from inside the compose network. Publishing it would put the
+    # agent-facing surface on the host for no reason.
+    expose: ["4001"]
+    depends_on:
+      db: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://localhost:4001/health')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [internal]
+
+  agent:
+    build:
+      context: ./PetSmartAgent
+      dockerfile: Dockerfile.agent
+    restart: unless-stopped
+    environment:
+      AGENT_SERVICE_PORT: "4002"
+      AGENT_DISPATCH_KEY: ${AGENT_DISPATCH_KEY:?set AGENT_DISPATCH_KEY in .env}
+      AGENT_MAX_CONCURRENT_TURNS: ${AGENT_MAX_CONCURRENT_TURNS:-8}
+      # See the KNOWN GAP note in this file's header before changing this.
+      API_BASE_URL: http://api:4000
+      MCP_API_BASE_URL: http://api-agent:4001
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      # The sandbox fallback's query_db action connects to Postgres directly
+      # with a read-only role (src/sandbox/executor.py).
+      SANDBOX_DB_RO_USER: ${SANDBOX_DB_RO_USER:-}
+      SANDBOX_DB_RO_PASSWORD: ${SANDBOX_DB_RO_PASSWORD:-}
+      PGHOST: db
+      PGPORT: "5432"
+      PGDATABASE: ${POSTGRES_DB:-pet_family_memory}
+    # No `ports:` — nothing outside compose may drive the agent. The dispatch
+    # key is the second lock behind that, not the first.
+    expose: ["4002"]
+    # Ollama runs on the host, not in compose.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      api: {condition: service_healthy}
+      api-agent: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://localhost:4002/health')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    # This is where Dockerfile.agent's stated isolation finally gets teeth —
+    # the old `docker run` spawn had none of it.
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${AGENT_MEM_LIMIT:-2g}
+    networks: [internal]
+
+  web:
+    build:
+      context: ./PetSmartAgent
+      dockerfile: Dockerfile.web
+      args:
+        # The origin the BROWSER uses. Not a compose service name.
+        VITE_API_BASE: ${VITE_API_BASE:-http://localhost:4000}
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    depends_on:
+      api: {condition: service_healthy}
+    networks: [edge]
+
+networks:
+  internal:
+    internal: false  # `agent` needs egress for OpenAI/Anthropic/Ollama.
+  edge:
+
+volumes:
+  pet_family_data:

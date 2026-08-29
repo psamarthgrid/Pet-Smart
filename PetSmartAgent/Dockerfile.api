@@ -1,0 +1,30 @@
+# The APIs service. ONE image, run as TWO containers with different commands
+# — `api` serves app.main:app (every route, including auth.router) and
+# `api-agent` serves app.main:agent_app (the same routers minus auth.router).
+#
+# One image on purpose: app/main.py builds both apps off one shared
+# _ROUTERS_EXCEPT_AUTH tuple specifically so the two listeners can never drift
+# apart except by that one deliberate exclusion. Two images could drift; two
+# commands over one image cannot.
+#
+# Build context is PetSmartAgent/ (this file's own directory), matching
+# Dockerfile.agent, so both share one .dockerignore — which is what keeps
+# real .env files and .venv out of every image built here.
+
+FROM python:3.12-slim
+
+WORKDIR /app
+
+COPY APIs/requirements.txt ./requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY APIs/app ./app
+COPY APIs/run.py APIs/run_agent.py ./
+
+RUN python -m compileall -q /app/app || true
+ENV PYTHONDONTWRITEBYTECODE=1
+
+# Overridden per service in docker-compose.yml: run.py for the human-facing
+# listener, run_agent.py for the agent-facing one.
+ENTRYPOINT ["python"]
+CMD ["run.py"]

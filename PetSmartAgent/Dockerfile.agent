@@ -1,20 +1,27 @@
-# The inner loop, containerized — Pet Family Docs/outer-loop/gateway/00 and
-# the Policy vs Skill design (see /Users/psamarth/.claude/plans/
-# i-want-to-evaluate-partitioned-platypus.md, "Phase 3"). Build context is
-# PetSmartAgent/ (this file's own directory), because the image needs both
-# src/ (the inner loop) and MCP/ (spawned as a stdio subprocess by
-# src/mcp_client/client.py — not a network service, so it's bundled into
-# this same image/interpreter rather than run as its own container).
+# The inner loop, containerized as a LONG-RUNNING SERVICE — one container
+# serving every household, not one `docker run` per chat message. Build
+# context is PetSmartAgent/ (this file's own directory), because the image
+# needs both src/ (the inner loop + the service) and MCP/ (still spawned as a
+# stdio subprocess per run by src/mcp_client/client.py — see below).
 #
-# What this closes: without a process boundary, the agent's Python process
-# ran with the full filesystem/network reach of the host it was on. The
-# actual /auth/* boundary is closed at the HTTP layer (APIs/app/main.py's
-# agent_app — see Phase 3's "no-auth-router listener" half, already
-# verified live), independent of this container; this container's job is
-# the other half — bounding what a compromised planning step, a prompt
+# Measured, on this image, before the switch:
+#   container boot + bare interpreter  ~195 ms
+#   src imports                        ~195 ms
+#   MCP stdio spawn + initialize       ~220 ms
+# The first two were paid per message and are now paid once per container.
+# The third is unchanged: MCP is still spawned per run, deliberately, because
+# MCP/app/client.py's _auth_headers() reads AGENT_ACCESS_TOKEN from the
+# process environment — one MCP process is one household, permanently.
+# Pooling it across runs in a multi-tenant service would serve one
+# household's tool calls under another's token. Removing that spawn requires
+# MCP over HTTP with a per-request token, which is its own piece of work.
+#
+# What this container bounds: what a compromised planning step, a prompt
 # injection via untrusted vet-partner data (Pet Family Docs/outer-loop/
-# evaluation-guardrails/02), or the sandbox fallback (src/sandbox) could
-# reach on the host filesystem or network beyond what's declared below.
+# evaluation-guardrails/02), or the sandbox fallback (src/sandbox) can reach
+# on the host filesystem or network. The compose file at the repo root is
+# where that actually gets teeth (cap_drop, read_only, no published port, an
+# internal network) — this image on its own only bounds the filesystem.
 #
 # NOT solved here: the sandbox's own Docker-in-Docker need (src/sandbox/
 # executor.py's `run` action spawns ITS OWN containers, which would require
@@ -24,12 +31,11 @@
 # designed on purpose.
 #
 # The sandbox as a whole is NOT disabled by that, though. Its other action,
-# query_db, needs no Docker at all — it runs host-side in the agent's own
-# process against a read-only Postgres role, reaching the host over the
-# --add-host=host.docker.internal mapping the spawn call already sets. So
-# this image runs the sandbox in query-only mode, which covers the
-# data-analysis tasks that are the realistic reason Plan emits a
-# tool_name=None task. See SandboxExecutor.is_available.
+# query_db, needs no Docker at all — it runs in the agent's own process
+# against a read-only Postgres role. So this image runs the sandbox in
+# query-only mode, which covers the data-analysis tasks that are the
+# realistic reason Plan emits a tool_name=None task. See
+# SandboxExecutor.is_available.
 
 FROM python:3.12-slim
 
@@ -48,18 +54,18 @@ COPY MCP/main.py ./MCP/main.py
 
 COPY src/ ./src/
 
-# Precompile to .pyc at build time. Every chat message spawns a fresh
-# container and therefore a fresh interpreter (see agent_runs.py's
-# _spawn_agent_container), so without this each one re-compiles src/ and
-# MCP/app/ from source before doing any work — and PYTHONDONTWRITEBYTECODE
-# below means it could never cache the result anyway. `|| true` because
-# compileall exits non-zero on any file it can't compile, which shouldn't
-# fail the image build over a module that isn't on a live code path.
+# Precompile to .pyc at build time. Now amortized over every turn the
+# container serves rather than paid per message, but still worth it: the MCP
+# subprocess IS still spawned per run, so MCP/app/ is re-imported constantly,
+# and PYTHONDONTWRITEBYTECODE below means it could never cache the result at
+# runtime anyway. `|| true` because compileall exits non-zero on any file it
+# can't compile, which shouldn't fail the image build over a module that
+# isn't on a live code path.
 RUN python -m compileall -q /app/src /app/MCP || true
 
-# Nothing should write .pyc at runtime: the container is started with --rm, so
-# anything cached inside it is discarded seconds later. Paired with the
-# build-time compileall above, which is where the caching actually happens.
+# Nothing should write .pyc at runtime — the build-time compileall above is
+# where the caching happens, and a read_only container (see the compose file)
+# could not write them anyway.
 ENV PYTHONDONTWRITEBYTECODE=1
 
 WORKDIR /app/src
@@ -68,10 +74,17 @@ WORKDIR /app/src
 # (../MCP/.venv/bin/python, ../MCP/main.py) — there is no MCP/.venv inside
 # this image; MCP runs under this same interpreter instead, per the header
 # comment above. Every other setting (API_BASE_URL, MCP_API_BASE_URL,
-# OLLAMA_BASE_URL, PG*—unused, this process never touches Postgres
-# directly) comes from the container's environment at `docker run` time,
-# not baked in here — see APIs/app/routers/agent_runs.py's spawn call.
+# OLLAMA_BASE_URL, AGENT_DISPATCH_KEY, PG* for the sandbox's read-only role)
+# comes from the environment at run time, not baked in here — see the
+# `agent` service in docker-compose.yml at the repo root.
 ENV MCP_PYTHON=python
 ENV MCP_SERVER_SCRIPT=/app/MCP/main.py
 
-ENTRYPOINT ["python", "run_from_token.py"]
+EXPOSE 4002
+
+# The service is the product path. run_from_token.py is still the one-shot
+# debugging entrypoint and shares the same turn bodies (src/turns.py):
+#   docker run --rm --entrypoint python petfamily-agent \
+#       run_from_token.py new <run_id> <goal> <household_id> <token>
+ENTRYPOINT ["python"]
+CMD ["service.py"]

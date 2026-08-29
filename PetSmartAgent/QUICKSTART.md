@@ -1,6 +1,23 @@
 # PetSmart Quick Start Guide
 
-All systems are running. Here's how to use the Pet Family Agent frontend.
+## Start everything
+
+From the repo root:
+
+```bash
+cp .env.example .env      # then set JWT_SECRET, AGENT_DISPATCH_KEY,
+                          # SANDBOX_DB_RO_PASSWORD and a model API key
+docker compose up --build
+```
+
+Five services come up: `db`, `migrate` (runs `alembic upgrade head` once and
+exits), `api` (:4000), `api-agent` (:4001, internal), `agent` (internal, no
+published port) and `web` (:3000). Wait for `docker compose ps` to show
+everything healthy — the first `up` on a clean volume takes a couple of
+minutes while Postgres loads `MemorySetup/sql/`.
+
+The agent is **one long-running container serving every household**, not one
+`docker run` per chat message as it used to be. See `src/service.py`.
 
 ## Access the Frontend
 
@@ -64,37 +81,45 @@ Click "Logout" in the top-right corner to clear your session. You'll be taken ba
 
 ## Running the Backend Services
 
-If any service stops, here's how to restart:
+Everything is under one compose file at the repo root:
 
-**Postgres + MemorySetup:**
 ```bash
-cd PetSmartAgent/MemorySetup
-make up    # or: docker compose up -d
+docker compose ps                  # what's up
+docker compose logs -f agent       # follow the agent
+docker compose restart agent       # restart one service
+docker compose up -d --build agent # rebuild + restart after a code change
+docker compose down                # stop everything (keeps data)
+docker compose down -v             # stop and DROP the database volume
 ```
 
-**APIs:**
+`migrate` is a one-shot: it runs `alembic upgrade head` and exits `0`. A fresh
+volume gets `MemorySetup/sql/001-012` from Postgres's own init hook, which is
+only the Alembic baseline — everything after it (skills, `agent.goals`,
+`llm_calls`, messages, questions) exists solely as a revision, so `api` waits
+on `migrate` completing before it starts.
+
+**Ollama** still runs on the host, not in compose — the agent reaches it over
+`host.docker.internal`. Only needed if a tier in `src/config/models.yaml` is
+set to the `ollama` provider:
 ```bash
-cd PetSmartAgent/APIs
-.venv/bin/python run.py
+ollama serve
 ```
 
-**MCP Server** (optional — runs automatically when the inner loop calls it):
+### Running without Docker
+
+The old hand-started flow still works for development, and is the faster loop
+when you're editing `src/`:
+
 ```bash
-cd PetSmartAgent/MCP
-AGENT_ACCESS_TOKEN=<token_from_login> .venv/bin/python main.py
+cd PetSmartAgent/MemorySetup && make up
+cd PetSmartAgent/APIs  && .venv/bin/python run.py        # :4000
+cd PetSmartAgent/APIs  && .venv/bin/python run_agent.py  # :4001
+cd PetSmartAgent/src   && .venv/bin/python service.py    # :4002
+cd PetSmartAgent/web   && npm run dev                    # :3000
 ```
 
-**Ollama** (local LLM):
-```bash
-ollama serve qwen3:8b qwen3:14b
-# or wherever your Ollama installation runs
-```
-
-**Frontend:**
-```bash
-cd PetSmartAgent/web
-npm run dev
-```
+APIs needs `AGENT_SERVICE_URL=http://localhost:4002` (and a matching
+`AGENT_DISPATCH_KEY` on both sides, or neither) to reach the agent.
 
 ## Troubleshooting
 
@@ -110,10 +135,17 @@ npm run dev
 - The APIs need to be running (see above)
 - Check browser console for errors (F12 → Network → WS)
 
+**"Agent service unreachable" / 502 on send**
+- `docker compose ps` — is `agent` healthy?
+- `docker compose logs agent` — it fails fast on a missing model API key
+- A 401 in the API logs means `AGENT_DISPATCH_KEY` differs between `api` and
+  `agent`; both read it from the root `.env`
+
 **"Agent is slow"**
-- The agent uses local Qwen LLM via Ollama, which runs on CPU
-- Planning can take 30-60s, especially with `think: true` enabled
-- This is expected behavior; see `src/INNER_LOOP.md` "What broke" section
+- Planning is LLM-bound: round trips are 73-92% of a turn
+- The old per-message container added ~390ms of boot on top of that, which
+  the long-running service removes; the MCP subprocess (~220ms) is still
+  spawned per run
 
 **"No plan shows up"**
 - Qwen's planning quality is variable (see `src/INNER_LOOP.md` "The real finding")
@@ -122,22 +154,24 @@ npm run dev
 
 ## What's Happening Behind the Scenes
 
-1. **Frontend** (`web/`) — React app running on your browser
-2. **APIs** (`APIs/`) — FastAPI service handling auth, data, and gateway logic
-3. **Inner Loop** (`src/`) — The agent's brain; runs tasks and calls tools
-4. **MCP Server** (`MCP/`) — 43 tools that interact with your data
-5. **Postgres** (`MemorySetup/`) — Persistent database
-6. **Ollama** (local terminal) — Qwen language model
+1. **Frontend** (`web/`) — React app, built to static assets and served by nginx
+2. **APIs** (`APIs/`) — two listeners off one image: `api` (:4000, with
+   `/auth/*`) and `api-agent` (:4001, without it — what MCP's tool calls use)
+3. **Agent** (`src/`) — the inner loop, as a long-running HTTP service
+   (`src/service.py`); one container serves every household
+4. **MCP Server** (`MCP/`) — 46 tools, spawned as a stdio subprocess **per
+   run** inside the agent (its auth token is process-global, so it cannot be
+   pooled across households)
+5. **Postgres** (`MemorySetup/`) — persistent database
 
 When you submit a goal:
-1. Frontend sends it to the APIs via REST
-2. APIs create a `run` and spawn the inner loop
-3. Inner loop calls Qwen for planning
-4. Qwen creates a task list
-5. Inner loop calls MCP tools for each task
-6. Results update Postgres
-7. APIs broadcast updates via WebSocket
-8. Frontend shows updates in real-time
+1. Frontend sends it to `api` via REST
+2. `api` creates the `run` row, then POSTs the turn to `agent`
+3. `agent` returns 202 immediately and runs the turn as a background task
+4. The loop plans, then calls MCP tools for each task
+5. Results update Postgres
+6. `api` broadcasts updates via WebSocket
+7. Frontend shows updates in real-time
 
 ## Documentation
 

@@ -1,0 +1,27 @@
+# Schema migrations, run once per `docker compose up` and then exited.
+#
+# This exists because a fresh database is NOT at the current schema. The
+# postgres image's own init hook runs MemorySetup/sql/ (001-012), which is
+# exactly the Alembic BASELINE (see alembic/versions/
+# a57cea59468a_baseline_001_through_012.py) — every revision after that
+# (skills, agent.goals, llm_calls, messages, questions, policy rules, the
+# sandbox read-only role) exists only as an Alembic revision. MemorySetup's
+# own Makefile says the same thing in its `reset` target's comment.
+#
+# Without this service, `docker compose up` on a fresh volume produces a
+# database that looks fine and then fails at the first goal insert.
+
+FROM python:3.12-slim
+
+WORKDIR /app
+
+COPY MemorySetup/requirements-migrate.txt ./requirements-migrate.txt
+RUN pip install --no-cache-dir -r requirements-migrate.txt
+
+COPY MemorySetup/alembic.ini ./alembic.ini
+COPY MemorySetup/alembic ./alembic
+
+# alembic/env.py builds the URL from the same PG* variables APIs reads, so
+# the compose environment is all the configuration this needs.
+ENTRYPOINT ["alembic"]
+CMD ["upgrade", "head"]

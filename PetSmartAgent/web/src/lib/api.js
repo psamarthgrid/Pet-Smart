@@ -1,4 +1,9 @@
-const API_BASE = 'http://localhost:4000'
+// Baked in at build time. The default keeps `npm run dev` and the old
+// hand-started stack working unchanged; docker-compose.yml sets VITE_API_BASE
+// so a deployed frontend can point at a real host instead of localhost.
+// This is the ORIGIN THE BROWSER USES, not a compose service name — the
+// browser is outside the compose network and cannot resolve `api`.
+const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:4000'
 
 export const getToken = () => localStorage.getItem('token')
 export const setToken = (token) => localStorage.setItem('token', token)
@@ -362,8 +367,10 @@ export const api = {
 }
 
 export function connectWebSocket(runId, token, onMessage, onError) {
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  const ws = new WebSocket(`${protocol}//localhost:4000/ws/runs/${runId}?token=${encodeURIComponent(token)}`)
+  // Derived from API_BASE rather than hardcoded, so the socket always lands
+  // on the same host the REST calls do — they were previously able to drift.
+  const wsBase = API_BASE.replace(/^http/, 'ws')
+  const ws = new WebSocket(`${wsBase}/ws/runs/${runId}?token=${encodeURIComponent(token)}`)
 
   ws.onopen = () => console.log('WebSocket connected')
   ws.onmessage = (e) => {

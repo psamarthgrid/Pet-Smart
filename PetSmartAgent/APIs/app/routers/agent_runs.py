@@ -1,11 +1,8 @@
-import asyncio
 import os
-import subprocess
 import sys
-from pathlib import Path
 from typing import Literal
 
-from dotenv import dotenv_values
+import httpx
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
@@ -15,90 +12,50 @@ from app.errors import ApiError
 
 router = APIRouter()
 
-# The inner loop is a separate process from this API, spawned per chat
-# message rather than imported in-process — now as a container
-# (Dockerfile.agent, at the PetSmartAgent/ root) rather than a bare host
-# subprocess. See the Policy vs Skill plan's Phase 3: this is the other half
-# of the boundary the agent_app listener (app/main.py) already closes for
-# /auth/* specifically — this bounds what the process can reach on the host
-# filesystem/network more generally (the sandbox fallback, a hallucinated
-# outbound call), independent of that HTTP-layer restriction.
-_SRC_DIR = Path(__file__).resolve().parents[3] / "src"
-_AGENT_IMAGE = "petfamily-agent:latest"
+# The inner loop is a separate process from this API — now a long-running
+# service (src/service.py, one container) rather than one `docker run` per
+# chat message. Measured cost of what that removed: ~195ms container boot +
+# ~195ms interpreter/import per message. The MCP stdio subprocess (~220ms)
+# is unchanged; it is still spawned per run inside the agent, deliberately.
+#
+# What did NOT change is the boundary. The agent still calls back into this
+# API with its own actor="agent" token (mint_agent_token), and every route
+# it reaches still runs Depends(get_current_user) + require_household_match.
+# One process now serves every household, so that server-side check is doing
+# the work it always was — see src/service.py's own header for the
+# in-process rules (per-household lock, no module-level state, one MCP
+# subprocess per run) that keep it honest from the other side.
+AGENT_SERVICE_URL = os.getenv("AGENT_SERVICE_URL", "http://localhost:4002")
+AGENT_DISPATCH_KEY = os.getenv("AGENT_DISPATCH_KEY")
+# Generous: the agent returns 202 as soon as it has accepted the turn, so
+# this only ever covers connect + accept, never the turn itself.
+_DISPATCH_TIMEOUT = 10.0
 
 
-def _agent_container_env() -> list[str]:
-    """`-e KEY=value` flags for `docker run`, sourced from src/.env at spawn
-    time rather than baked into the image (Dockerfile.agent's .dockerignore
-    deliberately excludes it — src/.env has held a real API key, and an
-    image is something that could someday be pushed to a registry).
+async def _dispatch_to_agent(path: str, payload: dict) -> None:
+    """Hand one turn to the agent service.
 
-    The three service URLs are ALWAYS rewritten to host.docker.internal
-    regardless of what src/.env says: 'localhost' inside the container
-    resolves to the container itself, not the host running
-    Postgres/Ollama/this API — forwarding src/.env's own localhost-based
-    defaults verbatim would silently point the container at nothing.
+    Fire-and-forget in the same sense the old container spawn was — this
+    returns as soon as the agent has ACCEPTED the work (202), not when the
+    turn finishes, because a turn takes minutes and the rest streams over the
+    WebSocket. What it keeps, and what a queue would have given up, is that a
+    dispatch failure (agent down, wrong key, bad payload) is available
+    instantly and in-band: a person gets a real error instead of a run that
+    silently never starts.
+
+    The token now travels in the request BODY rather than in container argv,
+    where it was visible to `docker inspect` and to anything on the host that
+    could read /proc. That is a real improvement, not a side effect of the
+    refactor.
     """
-    values = dotenv_values(_SRC_DIR / ".env")
-    flags = []
-    for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "SANDBOX_DB_RO_USER", "SANDBOX_DB_RO_PASSWORD"):
-        if values.get(key):
-            flags += ["-e", f"{key}={values[key]}"]
-    api_port = os.getenv("API_PORT", "4000")
-    agent_api_port = os.getenv("AGENT_API_PORT", "4001")
-    pg_port = values.get("PGPORT", "5442")
-    pg_database = values.get("PGDATABASE", "pet_family_memory")
-    flags += [
-        "-e", f"API_BASE_URL=http://host.docker.internal:{api_port}",
-        "-e", f"MCP_API_BASE_URL=http://host.docker.internal:{agent_api_port}",
-        "-e", "OLLAMA_BASE_URL=http://host.docker.internal:11434",
-        # The sandbox fallback's query_db action (src/sandbox/executor.py)
-        # connects to Postgres directly with the read-only role above — same
-        # 'localhost inside the container isn't the host' rewrite as the
-        # other service URLs.
-        "-e", "PGHOST=host.docker.internal",
-        "-e", f"PGPORT={pg_port}",
-        "-e", f"PGDATABASE={pg_database}",
-    ]
-    return flags
-
-
-async def _spawn_agent_container(argv: list[str]) -> None:
-    """Fire-and-forget, genuinely — no stdout read, no timeout, no
-    handshake of any kind. This only works because every mode's run_id is
-    now known to the CALLER before this is ever invoked (see
-    _create_run_row and run_from_token.py's `new` mode, which now takes an
-    already-created run_id as an argument instead of creating one itself
-    and printing it back).
-
-    An earlier version of this synchronized with the container by reading
-    a `RUN_ID:` line from its stdout (the run_id didn't exist until the
-    *child* called RunState.create()). That version reliably lost the
-    container within seconds of this handler returning when spawned from
-    inside a real FastAPI request — even though the identical `docker run`
-    command survived indefinitely when run directly from a shell. Root
-    cause not fully isolated (a starved child watcher, a signal propagated
-    through a shared process group, or the unread pipes filling on a long
-    run — all plausible, none confirmed). Rather than chase that further,
-    this removes the reason a handshake was needed at all: the row already
-    exists, so there's nothing to wait for.
-
-    The one failure mode still worth catching synchronously is `docker run`
-    itself failing outright (image missing, daemon down) — that's available
-    instantly and a person deserves a real error instead of a silently
-    stillborn run. Anything that goes wrong *inside* the container after
-    that surfaces through run_from_token.py's own `_mark_failed` crash-
-    safety net, the same as any other mid-run failure.
-    """
-    proc = await asyncio.create_subprocess_exec(
-        "docker", "run", "-d", "--rm", "--add-host=host.docker.internal:host-gateway",
-        *_agent_container_env(), _AGENT_IMAGE, *argv,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    _, stderr = await proc.communicate()
-    if proc.returncode != 0:
-        raise ApiError(502, f"Failed to start agent container: {stderr.decode()[-2000:]}")
+    headers = {"X-Agent-Dispatch-Key": AGENT_DISPATCH_KEY} if AGENT_DISPATCH_KEY else {}
+    try:
+        async with httpx.AsyncClient(timeout=_DISPATCH_TIMEOUT) as client:
+            res = await client.post(f"{AGENT_SERVICE_URL}{path}", json=payload, headers=headers)
+    except httpx.HTTPError as err:
+        raise ApiError(502, f"Agent service unreachable at {AGENT_SERVICE_URL}: {err}") from err
+    if res.is_error:
+        raise ApiError(502, f"Agent service rejected the run ({res.status_code}): {res.text[:2000]}")
 
 
 # --- Runs -----------------------------------------------------------------
@@ -110,8 +67,8 @@ async def _create_run_row(
     """The one place agent.runs gets a new row — used by the plain
     POST /agent/runs route below AND by start_chat, so the run_id exists
     (and can be handed straight back to the HTTP caller) BEFORE anything
-    is ever spawned. See _spawn_agent_container's own docstring for why
-    that ordering is what actually matters here."""
+    is ever dispatched — the run_id can be handed back to the HTTP caller
+    without anything needing to synchronize with the agent at all."""
     run = await db.fetchrow(
         """
         INSERT INTO agent.runs (household_id, goal, trigger_type, trigger_source, context)
@@ -422,7 +379,10 @@ async def start_chat(body: StartChat, user: CurrentUser = Depends(get_current_us
     rest streams over the WebSocket."""
     row = await _create_run_row(household_id=user.household_id, goal=body.goal)
     run_id = str(row["run_id"])
-    await _spawn_agent_container(["new", run_id, body.goal, user.household_id, mint_agent_token(user)])
+    await _dispatch_to_agent(
+        f"/internal/runs/{run_id}/start",
+        {"goal": body.goal, "household_id": user.household_id, "token": mint_agent_token(user)},
+    )
     return {"run_id": run_id, "status": "started"}
 
 
@@ -443,7 +403,10 @@ async def continue_run(run_id: str, body: ContinueRun, user: CurrentUser = Depen
     # cli.py drives that method directly without ever touching this route, and
     # the transcript has to be complete regardless of which entry point was
     # used. Appending here as well would double-record the web UI's turns.
-    await _spawn_agent_container(["continue", run_id, body.message, mint_agent_token(user)])
+    await _dispatch_to_agent(
+        f"/internal/runs/{run_id}/continue",
+        {"message": body.message, "household_id": user.household_id, "token": mint_agent_token(user)},
+    )
     return {"run_id": run_id, "status": "continuing"}
 
 
@@ -668,7 +631,15 @@ async def resolve_approval_and_resume(approval_id: str, body: ResolveApproval, u
         # 'failed' instead of just no-op'ing the duplicate request.
         raise ApiError(409, f"Approval already {approval['status']}")
     run_id = str(approval["run_id"])
-    await _spawn_agent_container(["resolve", run_id, approval_id, body.status, mint_agent_token(user)])
+    await _dispatch_to_agent(
+        f"/internal/runs/{run_id}/resolve",
+        {
+            "approval_id": approval_id,
+            "status": body.status,
+            "household_id": user.household_id,
+            "token": mint_agent_token(user),
+        },
+    )
     return {"run_id": run_id, "approval_id": approval_id, "status": "resolving"}
 
 

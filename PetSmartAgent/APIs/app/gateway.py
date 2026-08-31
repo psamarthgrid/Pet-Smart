@@ -327,6 +327,19 @@ async def assert_gate_coverage() -> None:
         )
 
 
+def _executor_error_text(err: Exception) -> str:
+    """The reason, in the words the route wrote — not a Python repr.
+
+    ApiError carries (status_code, message) and stringifies to the tuple
+    "(409, 'Suite is not available for the full requested date range')". This
+    text ends up on the task as evidence and, through summarize, in front of
+    the household, so it should read as the sentence someone wrote rather than
+    as an exception dump.
+    """
+    message = getattr(err, "message", None)
+    return str(message) if message else str(err)
+
+
 async def resolve_pending_action(pending_action_id: str, *, approve: bool, resolved_by: str) -> dict:
     """The other half of the pause: on approval, actually performs the
     mutation that was held back, using whichever executor the owning router
@@ -354,7 +367,43 @@ async def resolve_pending_action(pending_action_id: str, *, approve: bool, resol
     if not executor:
         raise RuntimeError(f"No executor registered for tool_name={action['tool_name']!r} — see register_executor")
 
-    result = await executor(action["tool_input"])
+    try:
+        result = await executor(action["tool_input"])
+    except Exception as err:  # noqa: BLE001 — a refused mutation is an outcome, not a crash
+        # The human approved, but the world would not take it — the suite got
+        # booked while the action sat waiting, the slot expired, the card was
+        # declined. That is a normal business outcome and it must come back as
+        # DATA, not as an exception.
+        #
+        # It used to raise straight through the resolve route into the agent,
+        # where nothing caught it, so run_from_token/service's last-resort
+        # crash net turned it into the household-facing sentence
+        # "Something went wrong while working on this: POST
+        # /gateway/pending-actions/{id}/resolve failed (409): Suite is not
+        # available for the full requested date range." Observed live. Worse,
+        # this row stayed 'pending' forever because the UPDATE below never
+        # ran, so the run was dead while its approval was still open and there
+        # was nothing left to retry.
+        #
+        # 'failed' is terminal, like 'approved'/'rejected': the only status
+        # matched positively anywhere is 'pending', so this cannot be resolved
+        # twice. The error travels in `result` because that is the field the
+        # agent already copies onto the task as evidence (see src/turns.py and
+        # GATEWAY.md "Evidence staleness") — so the loop sees a failed action
+        # with a reason and can plan around it, exactly as it would for any
+        # tool call that failed on the first attempt.
+        return await db.fetchrow(
+            """
+            UPDATE gateway.pending_actions
+            SET status = 'failed', resolved_at = now(), resolved_by = $1, result = $2
+            WHERE pending_action_id = $3
+            RETURNING *
+            """,
+            resolved_by,
+            {"error": _executor_error_text(err)},
+            pending_action_id,
+        )
+
     return await db.fetchrow(
         """
         UPDATE gateway.pending_actions

@@ -250,6 +250,28 @@ check(
     == 1,
 )
 
+# --- a refused mutation is an outcome, not a completion ---------------------
+# Observed live: the household approved a $225 boarding hold, the suite had
+# been taken in the meantime, and the executor's 409 escaped into the crash net
+# as "Something went wrong while working on this: POST /gateway/... failed
+# (409): Suite is not available for the full requested date range."
+
+refused = task("t30", "hold_boarding_slot", status="failed", result={"error": "Suite is not available for the full requested date range"})
+refused_ex = observe([refused], RISKS)
+check("an approved-then-refused booking did not change the world", not changed_world(refused, RISKS))
+check("...so it produces nothing citable", not refused_ex.citable_refs())
+check("...and its reason is carried as evidence", "Suite is not available" in (refused_ex.observations[0].error or ""))
+check(
+    "...so completion cannot be claimed for it",
+    not normalize_validation({"task_complete": True, "evidence_refs": []}, refused_ex, {"g1"}, require_change=True)[
+        "task_complete"
+    ],
+)
+check(
+    "a refused booking leaves the goal with zero changes",
+    changes_made(fake_run([refused], goal_texts=("Book Bella a boarding stay",)), "g1", RISKS) == 0,
+)
+
 # --- The action-shape rule --------------------------------------------------
 
 check("'get us ready for the trip' is action-shaped", looks_action_shaped("Get Bella and Max ready for our trip next week"))

@@ -53,13 +53,37 @@ async def resolve(run_id: str, approval_id: str, status: str, token: str) -> Non
     pending_action_id = task.result.get("pending_action_id") if task and isinstance(task.result, dict) else None
 
     if pending_action_id:
-        gateway_row = await store.resolve_gateway_pending_action(pending_action_id, status=status)
-        if task:
-            await store.update_task(
-                task.task_id,
-                result=gateway_row.get("result") or {"status": gateway_row["status"], "reason": gateway_row["reason"]},
-            )
+        try:
+            gateway_row = await store.resolve_gateway_pending_action(pending_action_id, status=status)
+        except Exception as err:  # noqa: BLE001 — see below
+            # Reaching here means the resolve call itself failed — the action
+            # was already resolved, the id is unknown, the API is unreachable.
+            # The mutation genuinely did not happen, so record that on the task
+            # and let the loop replan, rather than letting it escape into
+            # service.py's crash net and end the whole run with a raw HTTP
+            # status in the chat window.
+            gateway_row = {"status": "failed", "reason": str(err), "result": {"error": str(err)}}
 
+        outcome = gateway_row.get("status")
+        evidence = gateway_row.get("result") or {"status": outcome, "reason": gateway_row.get("reason")}
+
+        if task:
+            if outcome == "failed":
+                # Status too, not just the result. Without it resume() below
+                # sees a task still sitting in awaiting_approval with an
+                # APPROVED approval and flips it to `done` — reporting a
+                # booking that the world refused as a booking that happened.
+                # Setting it here takes the task out of
+                # run.awaiting_approval_tasks, so resume() leaves it alone and
+                # the loop treats it exactly like any other failed tool call:
+                # a real outcome, with a reason, to plan around.
+                await store.update_task(task.task_id, status="failed", result=evidence)
+            else:
+                await store.update_task(task.task_id, result=evidence)
+
+    # The approval records what the HUMAN decided, which is unchanged by
+    # whether the world then accepted it. The action's own success or failure
+    # lives on the task and on gateway.pending_actions.
     await store.resolve_approval(approval_id, status=status)
     await _loop.resume(run_id, token)
 

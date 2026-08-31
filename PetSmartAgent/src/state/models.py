@@ -28,6 +28,13 @@ class TaskState:
     tool_input: dict = field(default_factory=dict)
     status: str = "pending"  # pending | in_progress | done | failed | awaiting_approval | skipped
     result: dict | list | None = None
+    # The checkable end state Plan says this task should bring about ("a
+    # grooming appointment exists for Bella on Friday"), as opposed to
+    # `description`, which is a label for the household's checklist. The
+    # Completion Validator compares evidence against this. Nullable: every row
+    # created before this existed has none, and a plan that omits it is still
+    # validated on evidence alone.
+    expected_outcome: str | None = None
     sequence: int = 0
     # Which ask this task serves. None on tasks created before agent.goals
     # existed (the f4b8e2c71a95 migration deliberately did not invent an
@@ -199,6 +206,7 @@ class RunState:
         pet_id: str | None = None,
         sequence: int = 0,
         goal_id: str | None = None,
+        expected_outcome: str | None = None,
     ) -> TaskState:
         row = await self._store.create_task(
             self.run_id,
@@ -208,6 +216,7 @@ class RunState:
             pet_id=pet_id,
             sequence=sequence,
             goal_id=goal_id,
+            expected_outcome=expected_outcome,
         )
         task = TaskState.from_row(row)
         self.tasks.append(task)
@@ -245,8 +254,9 @@ class RunState:
         entirely by reading, and blocking those would produce false "I didn't
         finish this" reports. That case is handled where the intent is
         legible — observe gets a `changes_actually_made` count per goal and is
-        told that lookups don't complete an action (see prompts/observe.md and
-        observe._changes_made).
+        told that lookups don't complete an action (see prompts/validator.md and
+        observer.changes_made), and validator._blocked_by_shape refuses it
+        outright in code when the household asked for something to happen.
         """
         mine = [t for t in self.tasks if t.goal_id == goal_id]
         if not any(t.status == "done" for t in mine):

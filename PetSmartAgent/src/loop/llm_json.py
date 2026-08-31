@@ -31,11 +31,17 @@ def _normalize_task(raw: dict) -> dict | None:
         description = f"Call {tool_name}"
     if not (isinstance(description, str) and description.strip()):
         return None
+    expected = raw.get("expected_outcome")
     return {
         "description": description.strip(),
         "tool_name": tool_name,
         "tool_input": raw.get("tool_input") or {},
         "pet_id": raw.get("pet_id"),
+        # The checkable end state this task is meant to bring about, for the
+        # Completion Validator to compare evidence against. Optional and
+        # degrades to None like every other field here — a model that omits it
+        # should still get its task run, just validated on evidence alone.
+        "expected_outcome": expected.strip() if isinstance(expected, str) and expected.strip() else None,
     }
 
 
@@ -163,3 +169,93 @@ def validate_tasks(raw_tasks: list, *, source: str) -> list[dict]:
         else:
             print(f"[{source}] dropping malformed task at index {i}: {task!r}", file=sys.stderr)
     return valid
+
+
+def normalize_validation(
+    raw, execution, open_goal_ids: set[str], *, require_change: bool = False, strict: bool = True
+) -> dict:
+    """The Completion Validator's reply, reduced to what it is allowed to claim.
+
+    Prompt wording is not the mechanism, and this codebase has already
+    established why — see normalize_goal_updates above, and loop/plan.py's
+    _LEARNING_OWNED_TOOLS, where two rounds of prompt instructions were
+    verified insufficient and the rule had to move into code.
+
+    Two rules:
+
+    (a) **When the household asked for something to HAPPEN** (`require_change`,
+        decided from their own words by triage.looks_action_shaped), every
+        `evidence_refs` entry must resolve to an evidence item the Observer
+        minted whose `changed_world` is True. This is keyed on the
+        PRODUCING TASK, not on the identifier's value, and that distinction is
+        the whole point: `get_pet_boarding_reservations` is read-only and
+        returns reservation_ids, so a run of twenty lookups has reservation ids
+        sitting in evidence that look identical to a booking's. Resolving by
+        ref makes a completion claim unexpressible for a run that changed
+        nothing.
+
+        Resolution is a dict lookup on an opaque handle. No substring search,
+        no fuzzy comparison — a citation is a reference, not a description, so
+        there is nothing for the model to word differently. `rationale` is
+        never read here; it exists for the audit trail.
+
+        `require_change` is NOT optional decoration, and getting it wrong in
+        the permissive direction was measured: applied unconditionally, this
+        rule made completion unreachable for every question, because a
+        read-only run has nothing with changed_world=True by construction. The
+        run answered "show me Bella's reservations" correctly and then reported
+        the ask as unfinished. A question is satisfied by reading — that was
+        never the failure mode — so citations are not demanded of one.
+
+    (b) An uncited or unresolvable `task_complete: true` is downgraded to
+        false, with the reason on stderr — the same shape as refusing a
+        `superseded` verdict that cites nothing.
+
+    `strict=False` (AGENT_VALIDATOR_STRICT=0) keeps the parsing and drops rule
+    (a), as a kill switch: if this turns out to be over-tight in production,
+    goals that should close would otherwise stay open and summarize would
+    report finished work as unfinished, which is worse than the over-optimism
+    it replaces.
+    """
+    if not isinstance(raw, dict):
+        raw = {}
+
+    refs = [r for r in (raw.get("evidence_refs") or []) if isinstance(r, str)]
+    citable = execution.citable_refs()
+    resolved = [r for r in refs if r in citable]
+
+    complete = bool(raw.get("task_complete"))
+    if complete and strict and require_change:
+        unknown = [r for r in refs if r not in execution.evidence]
+        read_only = [r for r in refs if r in execution.evidence and r not in citable]
+        if not resolved:
+            if unknown:
+                print(
+                    f"[validate] refusing task_complete: cited {unknown} — no such evidence. "
+                    "A completion claim must point at something that actually happened.",
+                    file=sys.stderr,
+                )
+            elif read_only:
+                print(
+                    f"[validate] refusing task_complete: {read_only} came from read-only work. "
+                    "Looking something up is not doing it.",
+                    file=sys.stderr,
+                )
+            else:
+                print(
+                    "[validate] refusing task_complete: no evidence cited.",
+                    file=sys.stderr,
+                )
+            complete = False
+
+    missing = [str(m) for m in (raw.get("missing") or []) if isinstance(m, (str, int, float))]
+
+    return {
+        "task_complete": complete,
+        "evidence_refs": resolved,
+        # Never machine-checked. Kept because it is what the household and the
+        # audit trail actually read.
+        "rationale": str(raw.get("rationale") or "").strip(),
+        "missing": missing,
+        "goal_updates": normalize_goal_updates(raw.get("goal_updates"), open_goal_ids),
+    }

@@ -206,7 +206,7 @@ Context/Act go through `mcp_client/` — same split the docs draw between
 | Context | `loop/context.py` — calls real MCP read tools per pet, snapshot stored on `RunState.context` |
 | Plan | `loop/plan.py` — routing call (`fast_routing` tier) picks `planning` vs `plan_tasks_hard`, then the actual planning call |
 | Act | `loop/act.py` — calls the MCP tool, or the sandbox if `tool_name` is null |
-| Observe | `loop/observe.py` — checks real task results, proposes follow-up tasks if the evidence implies them |
+| Observe | `loop/observer.py` (code) turns real task results into evidence; `loop/validator.py` (one LLM call) rules on whether the ask is satisfied, and cannot claim completion it has no citable evidence for |
 | "Not all one model" / mini call center | `config/models.yaml` `tiers` + `tasks`, dispatched by `models/router.py` |
 | Iteration ("keeps looping until nothing left") | `loop/orchestrator.py`'s `_loop_body` — Plan/Act/Observe repeat until Plan proposes nothing and Observe is satisfied, capped by `MAX_PLAN_ITERATIONS` (a safety valve not in the docs — see below) |
 | New task mid-conversation | `InnerLoop.continue_run(run_id, new_message)` — re-enters Plan with existing context, doesn't redo Context |
@@ -345,7 +345,7 @@ reliably fix.
 **This is exactly the situation the swappable tier config was built for.**
 Nothing else in the system needs to change to test whether a stronger model
 does better: point the `planning` tier (and `plan_tasks_hard`,
-`observe_result`) at `provider: anthropic` or `provider: openai` in
+`validate_completion`) at `provider: anthropic` or `provider: openai` in
 `config/models.yaml` and supply the matching API key — both adapters
 already exist and implement the same interface. That's the recommended
 next step before trusting this loop's planning output for anything real.

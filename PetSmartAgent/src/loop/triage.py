@@ -64,7 +64,63 @@ _ACTION_VERBS = frozenset(
     }
 )
 
+# Multi-word asks for a change that no single verb above catches. The first
+# entry is not hypothetical: "get us ready for the trip next week" is the exact
+# request behind the failure this classification exists to prevent (20 lookups,
+# nothing booked, reported as done), and none of "get", "us" or "ready" is an
+# action verb on its own — "get me Bella's allergies" is a read.
+#
+# Matched against the normalized word sequence, not the raw string, so
+# punctuation and spacing can't defeat them.
+_ACTION_PHRASES = (
+    ("ready", "for"),
+    ("set", "up"),
+    ("sign", "up"),
+    ("sort", "out"),
+    ("take", "care", "of"),
+    ("deal", "with"),
+    ("line", "up"),
+)
+
 _WORD_RE = re.compile(r"[a-z']+")
+
+
+def looks_action_shaped(text: str | None) -> bool:
+    """True when the household asked for something to HAPPEN, not to be told
+    something.
+
+    This is the input to the one hard completion rule: an action-shaped ask
+    with zero world-changing tasks is not satisfied, decided in code, whatever
+    the Validator returned (see loop/validator.py). It exists because
+    `expected_outcome` is written by the PLANNER — a planner that decides
+    success means "boarding availability is confirmed" defines completion down,
+    and a faithful Validator would then pass a run that booked nothing. The
+    shape of the ask has to come from the household's own words instead.
+
+    Tuned deliberately toward READ when uncertain, because the two failure
+    directions are not symmetric here:
+
+      - False positive (a lookup read as an action): the goal can never close,
+        summarize reports finished work as unfinished, and the household is
+        told their answered question wasn't answered. Actively harmful.
+      - False negative (an action read as a lookup): this rule abstains and
+        the Validator decides on evidence alone — i.e. exactly today's
+        behaviour, no worse.
+
+    So a bare imperative verb is required, or one of the phrases above. Nothing
+    is inferred from tone or length.
+    """
+    words = _WORD_RE.findall((text or "").lower())
+    if not words:
+        return False
+    if any(word in _ACTION_VERBS for word in words):
+        return True
+    return any(_contains_sequence(words, phrase) for phrase in _ACTION_PHRASES)
+
+
+def _contains_sequence(words: list[str], phrase: tuple[str, ...]) -> bool:
+    n = len(phrase)
+    return any(tuple(words[i : i + n]) == phrase for i in range(len(words) - n + 1))
 
 
 def looks_like_question(text: str | None) -> bool:

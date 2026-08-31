@@ -495,9 +495,13 @@ class CreateTask(BaseModel):
     sequence: int = 0
     # Which ask this task serves (agent.goals). Nullable so a caller that
     # doesn't track goals still works, but the loop always sets it — it's what
-    # lets observe judge one ask at a time and keeps a new request's opening
+    # lets validation judge one ask at a time and keeps a new request's opening
     # lookups from being mistaken for a repeat of an earlier one.
     goal_id: str | None = None
+    # The checkable end state this task should bring about, for the Completion
+    # Validator (src/loop/validator.py) to compare evidence against. Nullable
+    # so every existing caller and every pre-existing row still works.
+    expected_outcome: str | None = None
 
 
 @router.post("/agent/runs/{run_id}/tasks", status_code=201)
@@ -505,8 +509,9 @@ async def create_task(run_id: str, body: CreateTask, user: CurrentUser = Depends
     await _require_run(run_id, user)
     return await db.fetchrow(
         """
-        INSERT INTO agent.tasks (run_id, pet_id, description, tool_name, tool_input, sequence, goal_id)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        INSERT INTO agent.tasks
+          (run_id, pet_id, description, tool_name, tool_input, sequence, goal_id, expected_outcome)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
         RETURNING *
         """,
         run_id,
@@ -516,6 +521,7 @@ async def create_task(run_id: str, body: CreateTask, user: CurrentUser = Depends
         body.tool_input or {},
         body.sequence,
         body.goal_id,
+        body.expected_outcome,
     )
 
 

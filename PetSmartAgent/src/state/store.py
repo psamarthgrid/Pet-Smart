@@ -135,7 +135,16 @@ class StateStore:
         return await self._request("PATCH", f"/agent/runs/{run_id}", json=fields)
 
     async def create_task(
-        self, run_id: str, *, description, tool_name=None, tool_input=None, pet_id=None, sequence=0, goal_id=None
+        self,
+        run_id: str,
+        *,
+        description,
+        tool_name=None,
+        tool_input=None,
+        pet_id=None,
+        sequence=0,
+        goal_id=None,
+        expected_outcome=None,
     ) -> dict:
         return await self._request(
             "POST",
@@ -147,6 +156,7 @@ class StateStore:
                 "pet_id": pet_id,
                 "sequence": sequence,
                 "goal_id": goal_id,
+                "expected_outcome": expected_outcome,
             },
         )
 

@@ -108,7 +108,8 @@ Respond with ONLY a JSON object of this exact shape:
       "description": "<a 2-5 word imperative label the pet's owner would recognise — 'Reorder Bella's food', 'Hold Day Camp', 'Pull vaccine record'. Not a sentence, and never the tool name: this is shown to them verbatim as a checklist item.>",
       "tool_name": "<exact tool name from the list above, or null>",
       "tool_input": { "...": "..." },
-      "pet_id": "<pet_id this task is about, or null if household-level>"
+      "pet_id": "<pet_id this task is about, or null if household-level>",
+      "expected_outcome": "<the checkable state of the world once this task has worked — 'a boarding reservation exists for Bella for Sept 4-6', 'Bella's allergy list includes beef'. Not a restatement of the description, and not a step: something a reader could hold a tool result up against and say yes or no.>"
     }
   ],
   "needs_input": {
@@ -119,6 +120,16 @@ Respond with ONLY a JSON object of this exact shape:
 
 The key is "tool_name", not "tool" — use that exact key. Every task needs a
 non-empty "description", even ones with tool_name: null.
+
+"expected_outcome" is checked afterwards against what the tools actually
+returned, so write it as a fact that will be either true or false, not as an
+intention. "Check whether Friday is free" is a step; "the Friday 9am slot is
+booked for Bella" is an outcome. For a lookup, the outcome is having the
+answer — "Bella's current allergy list is known" — and that is fine: reading is
+the whole job for a question. But do not describe a lookup as though it
+completes an action. Confirming a slot is available is not booking it, and
+writing it up as if it were is how a household gets told their trip is arranged
+when nothing was reserved.
 
 Use "needs_input" only when making real progress genuinely depends on
 something only the pet owner can tell you — a choice among real options, a

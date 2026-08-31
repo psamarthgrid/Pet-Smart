@@ -37,7 +37,7 @@ class ModelRouter:
 
     def __init__(self):
         # Keyed by TIER, not by task — several tasks share one tier (plan_tasks
-        # and observe_result are both `planning`), and the underlying provider
+        # and validate_completion are both `planning`), and the underlying provider
         # client is identical for all of them. The per-task TracedClient
         # wrapper is created fresh below rather than cached, since it carries
         # the task name; caching it by tier would label an observe call as a

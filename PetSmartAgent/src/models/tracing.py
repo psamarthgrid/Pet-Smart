@@ -41,7 +41,11 @@ _STAGE_BY_TASK = {
     "plan_tasks": "plan",
     "plan_tasks_hard": "plan",
     "answer_question": "answer",
+    # observe_result is retired — that stage split into a code-only Observer
+    # and the Validator below. Kept so historic agent.llm_calls rows still
+    # resolve to a stage label.
     "observe_result": "observe",
+    "validate_completion": "validate",
     "summarize_run": "summarize",
 }
 

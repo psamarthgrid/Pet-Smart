@@ -6,8 +6,9 @@ from loop import goal as goal_stage
 from loop.act import _attempt_key, act
 from loop.answer import answer
 from loop.context import gather_context
-from loop.observe import observe
+from loop.observer import digest_result, observe
 from loop.plan import latest_message, plan
+from loop.validator import validate
 from loop.triage import looks_like_question
 from loop.summarize import summarize
 from mcp_client.client import MCPClient
@@ -37,46 +38,10 @@ def _normalize_description(text: str) -> str:
     return " ".join((text or "").lower().split())
 
 
-_EMPTY_RESULT_NOTE = "returned nothing (empty result)"
-# Enough rows that a slot the household picked out of a day's availability
-# still has its slot_id visible to book with. At 3 the planner could be shown
-# the first three of thirty openings, be told "the 4pm one", and have no id for
-# it — costing a whole extra lookup round trip, or a stall. _item_digest keeps
-# every *_id intact, so these rows stay usable rather than merely indicative.
-_DIGEST_PREVIEW_ITEMS = 10
-# Up to _MAX_LABELS of these are shown per row, in this order. slot_start and
-# groomer_name are both listed so an availability row reads "9:30 AM, Jamie R."
-# rather than just a time — a "which groomer?" question needs the name to
-# offer, and the only alternative on the row is a raw UUID.
-#
-# The second group (status onward) exists because of a real failure: a boarding
-# reservation row carries none of the first six keys, so _item_digest fell
-# through to "*_id fields only" and the planner was shown five of Bella's
-# existing reservations as nothing but UUIDs — no status, no dates, no tier. It
-# could not have known they were live bookings, when they ran, or which to
-# cancel. `status` leads that group because "is this thing actually active?" is
-# the most decision-relevant fact on any row, and it reads usefully on
-# availability rows too ("available"/"held").
-_LABEL_FIELDS = (
-    "name",
-    "description",
-    "title",
-    "slot_start",
-    "groomer_name",
-    "message",
-    "status",
-    "check_in_date",
-    "check_out_date",
-    "tier",
-    "package_name",
-    "suite_name",
-)
-# 4, up from 2. A reservation needs status + both dates + tier before it is
-# distinguishable from any other reservation; two labels cannot carry that.
-# Prompt cost is a few tokens per row and no longer a latency lever (input
-# processing is a small fraction of a call on the hosted path), whereas a row
-# the planner cannot identify costs a whole wrong decision.
-_MAX_LABELS = 4
+# _digest_result / _item_digest and their tuning constants moved to
+# loop/observer.py, which is the stage that turns a tool result into evidence.
+# Imported back here for _existing_task_summary below, so there is one renderer
+# rather than two that can disagree about what a result said.
 
 
 _MAX_QA_PAIRS = 5
@@ -106,71 +71,20 @@ def _answered_questions(run: RunState) -> list[dict]:
     return pairs[-_MAX_QA_PAIRS:]
 
 
-def _is_empty(value) -> bool:
-    return value is None or (isinstance(value, (list, dict, str)) and len(value) == 0)
+def _evidence_scope(run: RunState, active_goal) -> list:
+    """Work already finished for the ask being judged.
 
+    Evidence for a GOAL is cumulative, which the current batch alone is not: a
+    booking held for approval is performed server-side by the gateway and
+    flipped to `done` by resume(), so by the next pass it belongs to no batch.
+    Without this the Validator sees no reservation and reports a completed
+    booking as unfinished — measured, not hypothetical.
 
-def _item_digest(item) -> str:
-    """One row, rendered so the planner can actually USE it.
-
-    Any *_id field is reproduced in full and never truncated: these are the
-    values a follow-up task has to pass back (a slot_id to book, a
-    subscription id to pause), and half a UUID is worse than none — it looks
-    usable and fails at the gateway. Everything else is just a human-readable
-    label.
+    Scoped to the active goal so a write made for an earlier, already-closed
+    ask cannot be cited as evidence for this one.
     """
-    if not isinstance(item, dict):
-        return str(item)[:80]
-    labels = [str(item[key])[:80] for key in _LABEL_FIELDS if item.get(key) is not None]
-    parts = labels[:_MAX_LABELS]
-    parts += [f"{k}={v}" for k, v in item.items() if k.endswith("_id") and v]
-    return " ".join(parts) if parts else str(next(iter(item.values()), "?"))[:80]
-
-
-def _digest_result(result) -> str:
-    """A compact, plain-language rendering of what a tool actually returned,
-    for the planning prompt.
-
-    The empty case is spelled out in words rather than shown as `[]`, because
-    an empty container is exactly what a planner glosses over — verified from
-    a real run: four grooming-availability calls each returned `[]`, and
-    across three rounds Plan kept asking the household to choose a slot,
-    because nothing it was shown said the list was empty. A sentence is much
-    harder to misread than a pair of brackets.
-
-    Populated results are summarized rather than dumped, since this string
-    goes into every subsequent planning prompt — but summarized field-by-field
-    rather than by truncating the JSON, because a blind character cut lands
-    mid-value and mangles exactly the ids the next task needs.
-    """
-    if _is_empty(result):
-        return _EMPTY_RESULT_NOTE
-
-    if isinstance(result, list):
-        preview = "; ".join(_item_digest(item) for item in result[:_DIGEST_PREVIEW_ITEMS])
-        suffix = "; ..." if len(result) > _DIGEST_PREVIEW_ITEMS else ""
-        return f"{len(result)} item(s): {preview}{suffix}"
-
-    if isinstance(result, dict):
-        parts = []
-        # A `message` is the tool explaining itself in words (see
-        # APIs/app/routers/salon.py's availability route) — lead with it.
-        if isinstance(result.get("message"), str):
-            parts.append(result["message"])
-        for key, value in result.items():
-            if key == "message":
-                continue
-            if _is_empty(value):
-                parts.append(f"{key}: {_EMPTY_RESULT_NOTE}")
-            elif isinstance(value, list):
-                parts.append(f"{key}: {_digest_result(value)}")
-            elif isinstance(value, dict):
-                parts.append(f"{key}: {_item_digest(value)}")
-            else:
-                parts.append(f"{key}={str(value)[:80]}")
-        return " | ".join(parts)
-
-    return json.dumps(result, default=str)[:400]
+    tasks = run.tasks_for_goal(active_goal.goal_id) if active_goal else run.tasks
+    return [t for t in tasks if t.status in ("done", "failed", "skipped")]
 
 
 def _existing_task_summary(task) -> dict:
@@ -198,7 +112,7 @@ def _existing_task_summary(task) -> dict:
         if error:
             summary["error"] = str(error)[:400]
     elif task.status == "done":
-        summary["result"] = _digest_result(task.result)
+        summary["result"] = digest_result(task.result)
     return summary
 
 
@@ -499,8 +413,8 @@ class InnerLoop:
         # For Observe only. Duplicate suppression used to need this too, but
         # that moved behind MCPClient.call_tool, which reads each tool's risk
         # class and capability straight off list_tools — see loop/tool_gate.py.
-        # What's left is observe._changes_made's need to be told, as data, how
-        # much of a goal's completed work actually changed anything.
+        # What's left is the Observer's need for it: changed_world is computed
+        # from risk_class, not inferred from a task description.
         risk_classes = {t["name"]: t.get("risk_class") for t in tools}
 
         # Was an LLM call (route(), prompts/routing.md) until it was measured:
@@ -537,10 +451,10 @@ class InnerLoop:
         active_goal = run.open_goals[-1] if run.open_goals else None
         prior_entry_task_ids = {t.task_id for t in run.tasks}
         # Observe's own read-out of the last batch. Observe is the only stage
-        # that sees full tool results (loop/observe.py), and its notes used to
-        # be dropped on the floor here — so its reading of "these lookups came
-        # back empty" never reached the stage that needed it. Carried into the
-        # next planning delta instead.
+        # that sees full tool results, and its notes used to be dropped on the
+        # floor here — so its reading of "these lookups came back empty" never
+        # reached the stage that needed it. Now carries the Validator's
+        # `missing` into the next planning delta.
         observe_notes: str | None = None
 
         for iteration in range(MAX_PLAN_ITERATIONS):
@@ -579,12 +493,24 @@ class InnerLoop:
                 comparable = run.tasks_for_goal(active_goal.goal_id)
             else:
                 comparable = [t for t in run.tasks if t.task_id not in prior_entry_task_ids]
-            if proposed and _all_already_attempted(proposed, comparable) and not needs_input:
+            # Spinning: this pass only re-proposed work that already ran. That
+            # used to break straight out of the loop — which, together with the
+            # empty-plan break below, meant a RESUMED run never validated at
+            # all. After an approval the gateway has already performed the
+            # mutation and Plan correctly re-proposes nothing new, so both
+            # exits fired before any verdict was reached and the goal could
+            # never close. Measured: an approved booking that really existed
+            # was summarized as "the booking you requested has not been
+            # completed".
+            #
+            # Both exits now converge on one last validation instead. See
+            # final_pass below.
+            spinning = bool(proposed) and _all_already_attempted(proposed, comparable) and not needs_input
+            if spinning:
                 await run.set_activity("That approach isn't working — wrapping up.")
-                break
 
             new_tasks = []
-            for p in proposed:
+            for p in (() if spinning else proposed):
                 # Plan's pet_id is model output, not a real pet reference yet
                 # — a hallucinated value here (wrong id, a pet's *name*
                 # instead of its id, anything not actually one of this
@@ -603,14 +529,27 @@ class InnerLoop:
                     tool_input=p.get("tool_input") or {},
                     pet_id=pet_id,
                     goal_id=active_goal.goal_id if active_goal else None,
+                    expected_outcome=p.get("expected_outcome"),
                 )
                 new_tasks.append(task)
 
             pending = run.pending_tasks
-            if not pending and not needs_input:
-                break  # Plan found nothing new, nothing left queued, and no question to ask
+            # Plan found nothing new, nothing left queued, and no question to
+            # ask. Historically this broke straight out — which meant a resumed
+            # run never validated at all: the approval is performed server-side
+            # between entries, Plan correctly proposes nothing further, and the
+            # goal could then never close no matter what had actually happened.
+            # Measured: an approved booking that really existed was summarized
+            # as "the booking you requested has not been completed".
+            #
+            # So judge once more on the accumulated evidence before leaving.
+            final_pass = spinning or (not pending and not needs_input)
 
-            if pending:
+            if final_pass:
+                # No new work — validate what already happened, then stop.
+                execution = observe([], risk_classes, earlier=_evidence_scope(run, active_goal))
+                obs = await validate(g, run, execution, self.router, risk_classes=risk_classes)
+            elif pending:
                 # Act on the whole batch before checking for any pause — per
                 # the worked example, all three actions actually complete and
                 # only the one that crosses the threshold gets held; it
@@ -631,17 +570,24 @@ class InnerLoop:
                     return
 
                 await run.set_activity("Checking whether that actually worked...")
-                # risk_classes so Observe can be told, as data, how much of a
-                # goal's completed work actually changed anything — it was
-                # measured calling "get us ready for the trip" satisfied on the
-                # strength of 20 read-only lookups. See observe._changes_made.
-                obs = await observe(g, run, acted, self.router, risk_classes=risk_classes)
+                # Two stages, deliberately. The Observer is pure code and says
+                # only what changed; the Validator is the single LLM call and
+                # says only whether the ask is satisfied. Splitting them is what
+                # stops the system that did the work from also grading it — see
+                # loop/observer.py for the failure that motivated it.
+                execution = observe(acted, risk_classes, earlier=_evidence_scope(run, active_goal))
+                obs = await validate(g, run, execution, self.router, risk_classes=risk_classes)
             else:
                 # Nothing was actionable this iteration — the whole pass was
-                # Plan asking a question. Nothing to Act on or Observe.
-                obs = {"satisfied": False, "new_tasks": []}
+                # Plan asking a question. Nothing to Act on or validate.
+                obs = {"task_complete": False, "missing": [], "rationale": "", "goal_updates": []}
 
-            observe_notes = obs.get("notes")
+            # What the Validator says is still outstanding, carried into the
+            # next planning delta. This replaces Observe's old `new_tasks`:
+            # the Validator names the gap and Plan decides how to close it,
+            # rather than the judging stage quietly becoming a second planner.
+            missing = obs.get("missing") or []
+            observe_notes = "; ".join(missing) if missing else (obs.get("rationale") or None)
 
             if needs_input:
                 # The other pause, alongside awaiting_approval_tasks above —
@@ -652,15 +598,6 @@ class InnerLoop:
                 await run.request_input(needs_input["question"], options=needs_input.get("options"))
                 await run.set_activity("Waiting for your answer...")
                 return
-
-            for nt in obs.get("new_tasks", []):
-                await run.add_task(
-                    nt["description"],
-                    tool_name=nt.get("tool_name"),
-                    tool_input=nt.get("tool_input") or {},
-                    pet_id=nt.get("pet_id"),
-                    goal_id=active_goal.goal_id if active_goal else None,
-                )
 
             # Observe's per-goal verdicts. Already filtered by
             # normalize_goal_updates (unknown goal, missing citation, invented
@@ -679,7 +616,7 @@ class InnerLoop:
                         reason=update["reason"],
                     )
 
-            if obs.get("satisfied") and not run.pending_tasks:
+            if obs.get("task_complete") and not run.pending_tasks:
                 # The live ask is done as far as Observe can tell. Close it
                 # explicitly so the run doesn't end with a goal still reading
                 # "open" and get reported as unfinished — but only via
@@ -693,6 +630,13 @@ class InnerLoop:
                     g.goal_id == active_goal.goal_id and g.status == "open" for g in run.goals
                 ):
                     await run.mark_goal_satisfied(active_goal.goal_id)
+                break
+
+            if final_pass:
+                # Placed AFTER the goal bookkeeping above, not before it: the
+                # whole reason this pass exists is to let a goal close on work
+                # that finished between entries, and breaking first would skip
+                # exactly that.
                 break
 
         await run.set_activity("Putting together a response...")

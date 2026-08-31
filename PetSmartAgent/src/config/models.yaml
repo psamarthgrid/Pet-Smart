@@ -93,7 +93,10 @@ tasks:
   plan_tasks: planning                 # Plan stage: goal + context -> task list
   plan_tasks_hard: deep_reasoning      # Plan stage, from the 3rd pass on (see plan._tier_for_iteration)
   answer_question: planning            # Answer stage: a pure question, answered from gathered context only
-  observe_result: planning             # Observe stage: did this work, is anything left to do
+  # No observe_result any more. That stage both narrated what happened and
+  # ruled on whether the ask was satisfied; the narration is now pure code
+  # (loop/observer.py) and only the judgement is a model call.
+  validate_completion: planning        # Completion Validator: is the ask actually satisfied?
   summarize_run: fast_routing          # Final response to the person, grounded in task results
   # The sandbox fallback (src/sandbox/executor.py) — a task Plan proposes
   # with tool_name: null. Runs a local Docker container plus (for read-only
